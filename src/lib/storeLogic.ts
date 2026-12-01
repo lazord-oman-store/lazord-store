@@ -162,6 +162,7 @@ export function computeStoreAnalytics(
 }
 
 export const LAZORD_WHATSAPP_NUMBER = '96879115527';
+export const LAZORD_WHATSAPP_DIRECT_URL = `https://api.whatsapp.com/send?phone=${LAZORD_WHATSAPP_NUMBER}`;
 export const LAZORD_WHATSAPP_MESSAGE_LINK = 'https://wa.me/message/W6HN5EKAT2GLK1';
 
 export function formatCustomerOrderWhatsAppMessage(

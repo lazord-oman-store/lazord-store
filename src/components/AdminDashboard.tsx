@@ -46,6 +46,7 @@ import {
   SeasonalHeroDecorations,
   SeasonalPageCanvas,
   SeasonalSectionDivider,
+  SeasonalStorefrontPreviewModal,
 } from './SeasonalDecorations';
 import {
   ORDER_STATUS_LIST,
@@ -130,6 +131,8 @@ export function AdminDashboard({
   // Seasonal store decorations state
   const [selectedSeasonalTheme, setSelectedSeasonalTheme] = useState<SeasonalThemeId>('default');
   const [savingSeasonalTheme, setSavingSeasonalTheme] = useState(false);
+  const [previewModalTheme, setPreviewModalTheme] = useState<SeasonalThemeId | null>(null);
+  const [previewModalViewport, setPreviewModalViewport] = useState<'desktop' | 'mobile'>('desktop');
 
   // Admin password change form state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -504,7 +507,11 @@ export function AdminDashboard({
       setSelectedSeasonalTheme(normalizeSeasonalTheme(updated.seasonalTheme));
       onStorefrontUpdated();
       const option = getSeasonalThemeOption(updated.seasonalTheme);
-      showToast(`تم تفعيل «${option.titleAr}» في واجهة المتجر بنجاح.`);
+      showToast(
+        updated.seasonalTheme === 'default'
+          ? 'تم إلغاء تفعيل الزينة الموسمية والعودة إلى الوضع الافتراضي.'
+          : `تم تفعيل «${option.titleAr}» في واجهة المتجر بنجاح.`
+      );
     } catch (err) {
       handleAdminError(err, 'تعذر حفظ وتفعيل زينة المتجر.');
     } finally {
@@ -1403,110 +1410,205 @@ export function AdminDashboard({
                           زينة المتجر والمناسبات
                         </h2>
                         <p className="text-xs text-[#615B52]">
-                          اختر الهوية الموسمية ليتم تطبيقها فوراً على واجهة المتجر لجميع الزوار
+                          ثيمات احترافية متكاملة بتفاصيل فاخرة — عاين الزينة على المتجر وفعّلها بضغطة واحدة
                         </p>
                       </div>
                     </div>
 
-                    <div className="text-xs font-medium text-[#4F4A42]">
-                      الزينة النشطة حالياً:{' '}
-                      <span
-                        data-testid="active-seasonal-theme-label"
-                        className="font-bold text-[#8E6F2D]"
-                      >
-                        {getSeasonalThemeOption(data.settings.seasonalTheme).titleAr}
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs font-medium text-[#4F4A42]">
+                      <span>
+                        الزينة النشطة حالياً:{' '}
+                        <span
+                          data-testid="active-seasonal-theme-label"
+                          className="font-bold text-[#8E6F2D]"
+                        >
+                          {getSeasonalThemeOption(data.settings.seasonalTheme).titleAr}
+                        </span>
                       </span>
+                      {normalizeSeasonalTheme(data.settings.seasonalTheme) !== 'default' && (
+                        <button
+                          type="button"
+                          disabled={savingSeasonalTheme}
+                          data-testid="deactivate-seasonal-theme-btn"
+                          onClick={() => void handleSaveSeasonalTheme('default')}
+                          className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-semibold transition-colors cursor-pointer"
+                        >
+                          إلغاء التفعيل
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  {/* Single-Click Occasion Options */}
+                  {/* Luxury Occasion Theme Cards with Real Preview Art, Hover Glow & Actions */}
                   <div
                     role="radiogroup"
                     aria-label="اختيار زينة المتجر والمناسبات"
-                    className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3"
+                    className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
                   >
                     {SEASONAL_THEME_OPTIONS.map((option) => {
                       const activeSaved =
                         normalizeSeasonalTheme(data.settings.seasonalTheme) === option.id;
                       const selected = selectedSeasonalTheme === option.id;
                       return (
-                        <button
+                        <div
                           key={option.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          data-testid={`seasonal-theme-option-${option.id}`}
-                          onClick={() => setSelectedSeasonalTheme(option.id)}
-                          className={`text-start p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                            selected
-                              ? 'bg-[#FAF6EC] border-[#8E6F2D] ring-1 ring-[#8E6F2D]'
-                              : 'bg-[#FAF8F4] border-[#E2D9C5] hover:border-[#B59449]'
+                          className={`group rounded-2xl border overflow-hidden flex flex-col justify-between transition-all duration-300 ${
+                            activeSaved
+                              ? 'bg-[#FFFDF9] border-[#B59449] ring-2 ring-[#B59449]/45 shadow-[0_12px_30px_-10px_rgba(181,148,73,0.38)]'
+                              : selected
+                                ? 'bg-[#FAF6EC] border-[#8E6F2D] ring-1 ring-[#8E6F2D] shadow-md'
+                                : 'bg-[#FAF8F4] border-[#E2D9C5] hover:border-[#B59449] hover:-translate-y-1 hover:shadow-[0_16px_34px_-12px_rgba(20,19,17,0.18)]'
                           }`}
                         >
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
+                          {/* Clickable Card Body */}
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            data-testid={`seasonal-theme-option-${option.id}`}
+                            onClick={() => setSelectedSeasonalTheme(option.id)}
+                            className="text-start flex-1 flex flex-col cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B59449]"
+                          >
+                            {/* 16:9 Real Theme Artwork Preview */}
+                            <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#141311]">
+                              <img
+                                src={option.previewImage}
+                                alt={option.titleAr}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
+                              />
+                              <div
+                                aria-hidden="true"
+                                className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent"
+                              />
+                              <div className="absolute top-3 start-3 end-3 flex items-center justify-between gap-2">
+                                <span className="px-2.5 py-1 rounded-md bg-black/65 backdrop-blur-xs border border-[#D4B774]/40 text-[11px] font-semibold text-[#F6DF9C]">
+                                  {option.themeNameAr}
+                                </span>
+                                {activeSaved && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#15803D] text-white text-[11px] font-bold shadow-sm">
+                                    <Check className="w-3 h-3" aria-hidden="true" />
+                                    <span>مفعّلة الآن</span>
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="absolute bottom-2.5 start-3 flex items-center gap-1.5">
                                 {option.previewSwatches.map((swatch, idx) => (
                                   <span
                                     key={`${option.id}-${idx}`}
                                     aria-hidden="true"
-                                    className="w-4 h-4 rounded-full border border-black/15 shrink-0"
+                                    className="w-3.5 h-3.5 rounded-full border border-white/60 shadow-xs shrink-0"
                                     style={{ backgroundColor: swatch }}
                                   />
                                 ))}
                               </div>
-                              {activeSaved && (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#15803D]">
-                                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>مفعّل</span>
-                                </span>
-                              )}
                             </div>
 
-                            <h3 className="text-sm font-bold text-[#181715] leading-snug">
-                              {option.titleAr}
-                            </h3>
-                            <p className="text-xs text-[#615B52] leading-relaxed">
-                              {option.subtitleAr}
-                            </p>
+                            <div className="p-4 space-y-1.5">
+                              <h3 className="text-sm sm:text-base font-bold text-[#181715] leading-snug">
+                                {option.titleAr}
+                              </h3>
+                              <p className="text-xs text-[#575148] leading-relaxed">
+                                {option.subtitleAr}
+                              </p>
+                            </div>
+                          </button>
+
+                          {/* Per-Card Action Bar: Preview + Activate / Deactivate */}
+                          <div className="px-4 pb-4 pt-2 border-t border-[#EFE8DA] flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid={`preview-seasonal-theme-${option.id}`}
+                              onClick={() => setPreviewModalTheme(option.id)}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-[#D7CCB8] bg-white hover:bg-[#F2EDE3] text-[#181715] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-[#8E6F2D]" aria-hidden="true" />
+                              <span>معاينة الزينة</span>
+                            </button>
+
+                            {activeSaved && option.id !== 'default' ? (
+                              <button
+                                type="button"
+                                disabled={savingSeasonalTheme}
+                                data-testid={`deactivate-seasonal-theme-${option.id}`}
+                                onClick={() => void handleSaveSeasonalTheme('default')}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 disabled:opacity-60 text-red-800 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>إلغاء التفعيل</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={savingSeasonalTheme || activeSaved}
+                                data-testid={`activate-seasonal-theme-${option.id}`}
+                                onClick={() => void handleSaveSeasonalTheme(option.id)}
+                                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                                  activeSaved
+                                    ? 'bg-[#EFE9DC] text-[#615B52] cursor-default'
+                                    : 'bg-[#141311] hover:bg-[#8E6F2D] text-[#FAF8F4] cursor-pointer'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 text-[#D4B774]" aria-hidden="true" />
+                                <span>
+                                  {activeSaved
+                                    ? 'مفعّل حالياً'
+                                    : option.id === 'default'
+                                      ? 'تفعيل الافتراضي'
+                                      : 'تفعيل الزينة'}
+                                </span>
+                              </button>
+                            )}
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
 
-                  {/* Live Miniature Storefront Preview + Activate/Save Action */}
+                  {/* Live Miniature Storefront Preview + Global Activate/Save Action */}
                   <div className="pt-2 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <p className="text-xs font-medium text-[#4F4A42]">
-                        معاينة الزينة المختارة:{' '}
+                        معاينة فورية للزينة المختارة:{' '}
                         <span className="font-bold text-[#181715]">
                           {getSeasonalThemeOption(selectedSeasonalTheme).titleAr}
                         </span>
                       </p>
 
-                      <button
-                        type="button"
-                        disabled={savingSeasonalTheme}
-                        data-testid="save-seasonal-theme-btn"
-                        onClick={() => void handleSaveSeasonalTheme(selectedSeasonalTheme)}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-[#141311] hover:bg-[#8E6F2D] disabled:opacity-60 text-[#FAF8F4] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <Check className="w-4 h-4 text-[#D4B774]" aria-hidden="true" />
-                        <span>
-                          {savingSeasonalTheme ? 'جاري التفعيل...' : 'حفظ وتفعيل الزينة'}
-                        </span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewModalTheme(selectedSeasonalTheme)}
+                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-white border border-[#D7CCB8] hover:bg-[#F2EDE3] text-[#181715] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Eye className="w-4 h-4 text-[#8E6F2D]" aria-hidden="true" />
+                          <span>معاينة كاملة للمتجر</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={savingSeasonalTheme}
+                          data-testid="save-seasonal-theme-btn"
+                          onClick={() => void handleSaveSeasonalTheme(selectedSeasonalTheme)}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-[#141311] hover:bg-[#8E6F2D] disabled:opacity-60 text-[#FAF8F4] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Check className="w-4 h-4 text-[#D4B774]" aria-hidden="true" />
+                          <span>
+                            {savingSeasonalTheme ? 'جاري التفعيل...' : 'حفظ وتفعيل الزينة'}
+                          </span>
+                        </button>
+                      </div>
                     </div>
 
                     <div
                       aria-label="معاينة مظهر الزينة المختارة"
-                      className="rounded-xl overflow-hidden border border-[#2D2923] bg-[#141311]"
+                      className="rounded-xl overflow-hidden border border-[#2D2923] bg-[#141311] transition-all duration-300"
                     >
                       <SeasonalGreetingBanner theme={selectedSeasonalTheme} />
-                      <div className="relative h-28 overflow-hidden flex items-center justify-center px-4 text-center">
+                      <div className="relative h-36 overflow-hidden flex items-center justify-center px-4 text-center">
                         <SeasonalHeroDecorations theme={selectedSeasonalTheme} />
-                        <p className="relative z-10 text-xs sm:text-sm font-medium text-[#DDD6C8]">
+                        <p className="relative z-10 text-xs sm:text-sm font-medium text-[#FAF0D7] drop-shadow-xs">
                           {selectedSeasonalTheme === 'default'
                             ? 'الواجهة الكلاسيكية الأساسية لدار LAZORD | لازورد'
                             : getSeasonalThemeOption(selectedSeasonalTheme).bannerTextAr}
@@ -1802,6 +1904,27 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+      {/* Live Storefront Seasonal Preview Modal */}
+      <SeasonalStorefrontPreviewModal
+        theme={previewModalTheme}
+        isActiveSaved={
+          Boolean(previewModalTheme) &&
+          Boolean(data) &&
+          normalizeSeasonalTheme(data?.settings.seasonalTheme) === previewModalTheme
+        }
+        saving={savingSeasonalTheme}
+        previewViewport={previewModalViewport}
+        onChangeViewport={setPreviewModalViewport}
+        onActivate={(themeId) => {
+          void handleSaveSeasonalTheme(themeId);
+          setPreviewModalTheme(null);
+        }}
+        onDeactivate={() => {
+          void handleSaveSeasonalTheme('default');
+          setPreviewModalTheme(null);
+        }}
+        onClose={() => setPreviewModalTheme(null)}
+      />
     </div>
   );
 }

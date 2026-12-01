@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LAZORD_WHATSAPP_DIRECT_URL,
   LAZORD_WHATSAPP_MESSAGE_LINK,
   buildBrandDirectWhatsAppUrl,
   buildCustomerOrderWhatsAppUrl,
@@ -165,7 +166,8 @@ test('buildWhatsAppUrl unified helper encodes text cleanly and rejects invalid n
   assert.equal(buildWhatsAppUrl('', 'مرحباً'), '');
 });
 
-test('LAZORD_WHATSAPP_MESSAGE_LINK and formatCustomerOrderWhatsAppMessage match exact requested storefront template', () => {
+test('LAZORD_WHATSAPP_DIRECT_URL and formatCustomerOrderWhatsAppMessage match exact requested storefront template', () => {
+  assert.equal(LAZORD_WHATSAPP_DIRECT_URL, 'https://api.whatsapp.com/send?phone=96879115527');
   assert.equal(LAZORD_WHATSAPP_MESSAGE_LINK, 'https://wa.me/message/W6HN5EKAT2GLK1');
   assert.ok(!LAZORD_WHATSAPP_MESSAGE_LINK.includes('?text='));
 

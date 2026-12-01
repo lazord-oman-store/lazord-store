@@ -15,6 +15,7 @@ import {
 import { readImageFileAsUploadDataUrl } from '../lib/imageUpload';
 import {
   BANK_TRANSFER_INSTRUCTION,
+  LAZORD_WHATSAPP_DIRECT_URL,
   OMAN_GOVERNORATES,
   ORDER_CONFIRMATION_MESSAGE,
   calculateCartTotals,
@@ -733,13 +734,16 @@ export function CartCheckoutDrawer({
               </div>
 
               <div className="space-y-3 pt-2">
-                <div
+                <a
+                  href={LAZORD_WHATSAPP_DIRECT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
                   data-testid="confirm-whatsapp-info"
-                  className="w-full inline-flex items-center justify-center gap-2 px-3.5 sm:px-5 py-3.5 min-h-[48px] bg-[#15803D] text-white text-xs sm:text-base font-bold rounded-lg shadow-sm text-center leading-relaxed select-text"
+                  className="w-full inline-flex items-center justify-center gap-2 px-3.5 sm:px-5 py-3.5 min-h-[48px] bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-base font-bold rounded-lg shadow-sm text-center leading-relaxed transition-colors cursor-pointer"
                 >
                   <WhatsAppIcon className="w-4 h-4 shrink-0" />
-                  <span>قم بنسخ تفاصيل طلبك وارسلها عبر الرقم 79115527</span>
-                </div>
+                  <span>ارسل تفاصيل الطلب على الواتساب</span>
+                </a>
 
                 {whatsappCopyNotice && (
                   <div
@@ -789,7 +793,7 @@ export function CartCheckoutDrawer({
                 </div>
 
                 <p className="text-xs text-center text-[#615B52]">
-                  انسخ تفاصيل الطلب من الزر أعلاه وأرسلها عبر الواتساب إلى الرقم 79115527.
+                  انسخ تفاصيل الطلب من الزر أعلاه وأرسلها عبر الواتساب.
                 </p>
 
                 <button

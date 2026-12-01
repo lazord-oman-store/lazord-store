@@ -35,6 +35,13 @@ test('SEASONAL_THEME_OPTIONS covers all 5 seasonal modes with exact Arabic greet
     getSeasonalThemeOption('oman_national_day').previewSwatches,
     ['#FAF8F4', '#C8102E', '#00843D', '#D4B774']
   );
+  assert.equal(getSeasonalThemeOption('ramadan').themeNameAr, 'ليالي النور');
+  assert.equal(getSeasonalThemeOption('eid_fitr').themeNameAr, 'فرحة الوصال');
+  assert.equal(getSeasonalThemeOption('eid_adha').themeNameAr, 'موسم الخيرات');
+  assert.equal(getSeasonalThemeOption('oman_national_day').themeNameAr, 'روح عُمان');
+  for (const option of SEASONAL_THEME_OPTIONS) {
+    assert.ok(option.previewImage.startsWith('/src/assets/images/'));
+  }
   assert.equal(SEASONAL_THEME_OPTIONS.length, 5);
 });
 

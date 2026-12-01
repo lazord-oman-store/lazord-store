@@ -1,7 +1,7 @@
 import { useRef } from 'react';
 import { Instagram } from 'lucide-react';
 import { normalizeSeasonalTheme, type SeasonalThemeId } from '../lib/seasonalTheme';
-import { LAZORD_INSTAGRAM_URL } from '../lib/storeLogic';
+import { LAZORD_INSTAGRAM_URL, LAZORD_WHATSAPP_DIRECT_URL } from '../lib/storeLogic';
 import type { StoreSettings } from '../types/store';
 import { BrandLogo } from './BrandLogo';
 import { SeasonalHeroDecorations } from './SeasonalDecorations';
@@ -52,13 +52,16 @@ export function StoreFooter({ settings, seasonalTheme, onSecretAdminTrigger }: S
           <div className="md:col-span-6 flex flex-col md:items-end justify-center gap-3">
             <p className="text-sm font-medium text-[#FAF8F4]">خدمة العملاء والاستفسارات</p>
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 w-full md:w-auto">
-              <div
+              <a
+                href={LAZORD_WHATSAPP_DIRECT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
                 data-testid="footer-whatsapp-info"
-                className="inline-flex items-center justify-center sm:justify-start gap-2 px-4 py-2.5 min-h-[44px] rounded-lg border border-[#3A342B] bg-[#1E1C19] text-xs sm:text-sm text-[#FAF8F4] text-center sm:text-start sm:whitespace-nowrap max-w-full select-text"
+                className="inline-flex items-center justify-center sm:justify-start gap-2 px-4 py-2.5 min-h-[44px] rounded-lg border border-[#3A342B] bg-[#1E1C19] hover:border-[#B59449] text-xs sm:text-sm text-[#FAF8F4] transition-colors text-center sm:text-start sm:whitespace-nowrap max-w-full cursor-pointer"
               >
                 <WhatsAppIcon className="w-4 h-4 text-[#B59449] shrink-0" />
-                <span>تواصل معنا عبر الواتساب على الرقم 79115527</span>
-              </div>
+                <span>تواصل عبر الواتساب</span>
+              </a>
 
               <a
                 href={LAZORD_INSTAGRAM_URL}
