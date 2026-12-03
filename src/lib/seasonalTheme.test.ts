@@ -1,14 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_SEASONAL_CONFIG,
   SEASONAL_THEME_IDS,
   SEASONAL_THEME_OPTIONS,
   getSeasonalThemeOption,
   isValidSeasonalThemeId,
+  normalizeSeasonalConfig,
   normalizeSeasonalTheme,
 } from './seasonalTheme';
 
-test('SEASONAL_THEME_OPTIONS covers all 5 seasonal modes with exact Arabic greetings', () => {
+test('SEASONAL_THEME_OPTIONS covers all 5 seasonal modes with stage art and Arabic greetings', () => {
   assert.deepEqual(
     SEASONAL_THEME_IDS,
     ['default', 'ramadan', 'eid_fitr', 'eid_adha', 'oman_national_day']
@@ -41,11 +43,13 @@ test('SEASONAL_THEME_OPTIONS covers all 5 seasonal modes with exact Arabic greet
   assert.equal(getSeasonalThemeOption('oman_national_day').themeNameAr, 'روح عُمان');
   for (const option of SEASONAL_THEME_OPTIONS) {
     assert.ok(option.previewImage.startsWith('/src/assets/images/'));
+    assert.ok(option.stageImage.startsWith('/src/assets/images/'));
+    assert.ok(option.campaignTagAr.length > 0);
   }
   assert.equal(SEASONAL_THEME_OPTIONS.length, 5);
 });
 
-test('normalizeSeasonalTheme and isValidSeasonalThemeId safely fall back to default', () => {
+test('normalizeSeasonalTheme, isValidSeasonalThemeId, and normalizeSeasonalConfig safely apply defaults', () => {
   assert.equal(isValidSeasonalThemeId('ramadan'), true);
   assert.equal(isValidSeasonalThemeId('oman_national_day'), true);
   assert.equal(isValidSeasonalThemeId('unknown_holiday'), false);
@@ -56,4 +60,23 @@ test('normalizeSeasonalTheme and isValidSeasonalThemeId safely fall back to defa
   assert.equal(normalizeSeasonalTheme(''), 'default');
   assert.equal(normalizeSeasonalTheme('invalid_theme'), 'default');
   assert.equal(normalizeSeasonalTheme('  eid_fitr  '), 'eid_fitr');
+
+  assert.deepEqual(normalizeSeasonalConfig(undefined), DEFAULT_SEASONAL_CONFIG);
+  assert.deepEqual(normalizeSeasonalConfig({ intensity: 'invalid', showParticles: false }), {
+    ...DEFAULT_SEASONAL_CONFIG,
+    showParticles: false,
+  });
+  assert.deepEqual(
+    normalizeSeasonalConfig({
+      intensity: 'calm',
+      motionEnabled: false,
+      showSideOrnaments: false,
+    }),
+    {
+      ...DEFAULT_SEASONAL_CONFIG,
+      intensity: 'calm',
+      motionEnabled: false,
+      showSideOrnaments: false,
+    }
+  );
 });

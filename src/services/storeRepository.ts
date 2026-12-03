@@ -10,7 +10,7 @@ import type {
   StoreSettings,
 } from '../types/store';
 import type { CartTotalsResult } from '../lib/storeLogic';
-import type { SeasonalThemeId } from '../lib/seasonalTheme';
+import type { SeasonalDecorationConfig, SeasonalThemeId } from '../lib/seasonalTheme';
 
 export interface CreateOrderPayload {
   customerName: string;
@@ -45,6 +45,7 @@ export interface LazordStoreRepository {
     orderId: string,
     status: OrderStatus
   ): Promise<{ order: Order; analytics: StoreAnalytics }>;
+  deleteOrder(orderId: string): Promise<{ deletedOrderId: string; analytics: StoreAnalytics }>;
   createProduct(product: Omit<Product, 'id' | 'createdAt'>): Promise<Product>;
   updateProduct(id: string, patch: Partial<Product>): Promise<Product>;
   deleteProduct(id: string): Promise<void>;
@@ -52,7 +53,10 @@ export interface LazordStoreRepository {
   togglePromoCode(id: string, active: boolean): Promise<PromoCode>;
   deletePromoCode(id: string): Promise<void>;
   updateSettings(settings: Partial<StoreSettings>): Promise<StoreSettings>;
-  updateSeasonalTheme(seasonalTheme: SeasonalThemeId): Promise<StoreSettings>;
+  updateSeasonalTheme(
+    seasonalTheme: SeasonalThemeId,
+    seasonalConfig?: SeasonalDecorationConfig
+  ): Promise<StoreSettings>;
   changeOwnerPassword(payload: {
     currentPassword: string;
     newPassword: string;
@@ -288,6 +292,16 @@ class ApiStoreRepository implements LazordStoreRepository {
     );
   }
 
+  deleteOrder(orderId: string): Promise<{ deletedOrderId: string; analytics: StoreAnalytics }> {
+    return requestJson<{ deletedOrderId: string; analytics: StoreAnalytics }>(
+      `/api/admin/orders/${encodeURIComponent(orderId)}`,
+      {
+        method: 'DELETE',
+      },
+      { attachAuth: true }
+    );
+  }
+
   async createProduct(product: Omit<Product, 'id' | 'createdAt'>): Promise<Product> {
     const res = await requestJson<{ product: Product }>(
       '/api/admin/products',
@@ -368,12 +382,18 @@ class ApiStoreRepository implements LazordStoreRepository {
     return res.settings;
   }
 
-  async updateSeasonalTheme(seasonalTheme: SeasonalThemeId): Promise<StoreSettings> {
+  async updateSeasonalTheme(
+    seasonalTheme: SeasonalThemeId,
+    seasonalConfig?: SeasonalDecorationConfig
+  ): Promise<StoreSettings> {
     const res = await requestJson<{ settings: StoreSettings }>(
       '/api/admin/seasonal-theme',
       {
         method: 'PUT',
-        body: JSON.stringify({ seasonalTheme }),
+        body: JSON.stringify({
+          seasonalTheme,
+          ...(seasonalConfig ? { seasonalConfig } : {}),
+        }),
       },
       { attachAuth: true }
     );

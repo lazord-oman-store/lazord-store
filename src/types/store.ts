@@ -1,4 +1,4 @@
-import type { SeasonalThemeId } from '../lib/seasonalTheme';
+import type { SeasonalDecorationConfig, SeasonalThemeId } from '../lib/seasonalTheme';
 
 export type ProductCategory = 'perfume' | 'bukhoor';
 
@@ -100,6 +100,7 @@ export interface StoreSettings {
   whatsappNumber: string;
   currencyLabel: string;
   seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
 }
 
 export interface StoreAnalytics {

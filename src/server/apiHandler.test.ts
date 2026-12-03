@@ -333,7 +333,7 @@ test('Order lifecycle updates pending, approved order count, sales revenue, and 
     assert.equal(order1.status, 'قيد المراجعة');
     assert.equal(order1.finalTotal, 34);
 
-    // Dashboard right after order creation: pending=1, totalOrders=0, revenue=0, visits=1
+    // Dashboard right after order creation: pending=1, totalOrders=1, revenue=34, visits=1
     const dashAfterOrder1 = await invokeVercelApi({
       method: 'GET',
       url: '/api/index?__apiPath=admin/dashboard',
@@ -342,8 +342,8 @@ test('Order lifecycle updates pending, approved order count, sales revenue, and 
     assert.deepEqual(
       dashAfterOrder1.json<{ analytics: Record<string, number> }>().analytics,
       {
-        totalSalesRevenue: 0,
-        totalOrders: 0,
+        totalSalesRevenue: 34,
+        totalOrders: 1,
         pendingOrders: 1,
         totalStoreVisits: 1,
       }
@@ -1034,6 +1034,221 @@ test('Seasonal store decorations persist via protected /api/admin/seasonal-theme
         theme
       );
     }
+
+    // Persist and verify custom seasonalConfig alongside theme
+    const customSaveRes = await invokeVercelApi({
+      method: 'PUT',
+      url: '/api/index?__apiPath=admin/seasonal-theme',
+      headers: { authorization: `Bearer ${token}` },
+      body: {
+        seasonalTheme: 'oman_national_day',
+        seasonalConfig: {
+          intensity: 'balanced',
+          motionEnabled: true,
+          showParticles: false,
+          showSideOrnaments: true,
+          showSectionOrnaments: false,
+          showInteractiveEffects: true,
+        },
+      },
+      preParsedBody: true,
+    });
+    assert.equal(customSaveRes.statusCode, 200);
+    const customPayload = customSaveRes.json<{
+      seasonalTheme: string;
+      seasonalConfig: {
+        intensity: string;
+        showParticles: boolean;
+        showSectionOrnaments: boolean;
+      };
+      settings: {
+        seasonalTheme: string;
+        seasonalConfig?: {
+          intensity: string;
+          showParticles: boolean;
+          showSectionOrnaments: boolean;
+        };
+      };
+    }>();
+    assert.equal(customPayload.seasonalTheme, 'oman_national_day');
+    assert.equal(customPayload.seasonalConfig.intensity, 'balanced');
+    assert.equal(customPayload.seasonalConfig.showParticles, false);
+    assert.equal(customPayload.seasonalConfig.showSectionOrnaments, false);
+
+    const sfCustomAfter = await invokeVercelApi({
+      method: 'GET',
+      url: '/api/index?__apiPath=storefront',
+    });
+    assert.equal(sfCustomAfter.statusCode, 200);
+    const sfSettings = sfCustomAfter.json<{
+      settings: {
+        seasonalTheme: string;
+        seasonalConfig?: { intensity: string; showParticles: boolean; showSectionOrnaments: boolean };
+      };
+    }>().settings;
+    assert.equal(sfSettings.seasonalTheme, 'oman_national_day');
+    assert.equal(sfSettings.seasonalConfig?.intensity, 'balanced');
+    assert.equal(sfSettings.seasonalConfig?.showParticles, false);
+    assert.equal(sfSettings.seasonalConfig?.showSectionOrnaments, false);
+  } finally {
+    resetTestVercelTmpData();
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevUser === undefined) delete process.env.LAZORD_ADMIN_USERNAME;
+    else process.env.LAZORD_ADMIN_USERNAME = prevUser;
+    if (prevPass === undefined) delete process.env.LAZORD_ADMIN_PASSWORD;
+    else process.env.LAZORD_ADMIN_PASSWORD = prevPass;
+  }
+});
+
+test('Protected DELETE /api/admin/orders/:id recalculates analytics cleanly, blocks double-delete, preserves createdAt and store visits', async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevUser = process.env.LAZORD_ADMIN_USERNAME;
+  const prevPass = process.env.LAZORD_ADMIN_PASSWORD;
+
+  try {
+    process.env.VERCEL = '1';
+    process.env.LAZORD_ADMIN_USERNAME = 'owner@lazord.om';
+    process.env.LAZORD_ADMIN_PASSWORD = 'DeleteOrderPass!2026';
+    resetTestVercelTmpData();
+
+    // Record 5 storefront visits
+    for (let i = 0; i < 5; i++) {
+      await invokeVercelApi({
+        method: 'POST',
+        url: '/api/index?__apiPath=visits',
+        body: {},
+        preParsedBody: true,
+      });
+    }
+
+    // Create 2 orders: Order A (34 OMR) & Order B (18 OMR)
+    const ordARes = await invokeVercelApi({
+      method: 'POST',
+      url: '/api/index?__apiPath=orders',
+      body: {
+        customerName: 'سالم الريامي',
+        customerPhone: '91234567',
+        city: 'محافظة مسقط',
+        address: 'العذيبة',
+        items: [{ productId: 'prod-oud-sultani', quantity: 1 }],
+        receiptImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+      preParsedBody: true,
+    });
+    assert.equal(ordARes.statusCode, 201);
+    const orderA = ordARes.json<{ order: { id: string; createdAt: string } }>().order;
+
+    const ordBRes = await invokeVercelApi({
+      method: 'POST',
+      url: '/api/index?__apiPath=orders',
+      body: {
+        customerName: 'نورة الحارثية',
+        customerPhone: '98765432',
+        city: 'محافظة مسقط',
+        address: 'القرم',
+        items: [{ productId: 'prod-bukhoor-diwan', quantity: 1 }],
+        receiptImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+      preParsedBody: true,
+    });
+    assert.equal(ordBRes.statusCode, 201);
+    const orderB = ordBRes.json<{ order: { id: string; createdAt: string } }>().order;
+
+    // Unauthenticated DELETE must be rejected with 401
+    const unauthDel = await invokeVercelApi({
+      method: 'DELETE',
+      url: `/api/index?__apiPath=admin/orders/${orderA.id}`,
+    });
+    assert.equal(unauthDel.statusCode, 401);
+
+    // Login as owner
+    const login = await invokeVercelApi({
+      method: 'POST',
+      url: '/api/index?__apiPath=auth/login',
+      body: { username: 'owner@lazord.om', password: 'DeleteOrderPass!2026' },
+      preParsedBody: true,
+    });
+    const { token } = login.json<{ token: string }>();
+
+    // Confirm Order A -> original createdAt must remain unchanged!
+    const confirmA = await invokeVercelApi({
+      method: 'PATCH',
+      url: `/api/index?__apiPath=admin/orders/${orderA.id}/status`,
+      headers: { authorization: `Bearer ${token}` },
+      body: { status: 'تم تأكيد الدفع' },
+      preParsedBody: true,
+    });
+    assert.equal(confirmA.statusCode, 200);
+    assert.equal(
+      confirmA.json<{ order: { createdAt: string } }>().order.createdAt,
+      orderA.createdAt
+    );
+
+    // Before delete: totalOrders=2, revenue=52 (34+18), pending=1 (Order B), visits=5
+    assert.deepEqual(confirmA.json<{ analytics: Record<string, number> }>().analytics, {
+      totalSalesRevenue: 52,
+      totalOrders: 2,
+      pendingOrders: 1,
+      totalStoreVisits: 5,
+    });
+
+    // Delete pending Order B (18 OMR) -> totalOrders=1, revenue=34, pending=0, visits=5
+    const delB = await invokeVercelApi({
+      method: 'DELETE',
+      url: `/api/index?__apiPath=admin/orders/${orderB.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delB.statusCode, 200);
+    assert.deepEqual(delB.json<{ analytics: Record<string, number> }>().analytics, {
+      totalSalesRevenue: 34,
+      totalOrders: 1,
+      pendingOrders: 0,
+      totalStoreVisits: 5,
+    });
+
+    // Attempting to delete Order B a second time must return 404 without altering analytics
+    const doubleDelB = await invokeVercelApi({
+      method: 'DELETE',
+      url: `/api/index?__apiPath=admin/orders/${orderB.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(doubleDelB.statusCode, 404);
+
+    // Dashboard re-fetch after delete reflects persisted state & visits unchanged
+    const dashAfterDelB = await invokeVercelApi({
+      method: 'GET',
+      url: '/api/index?__apiPath=admin/dashboard',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(dashAfterDelB.statusCode, 200);
+    const dashBody = dashAfterDelB.json<{
+      analytics: Record<string, number>;
+      orders: { id: string; createdAt: string }[];
+    }>();
+    assert.equal(dashBody.orders.length, 1);
+    assert.equal(dashBody.orders[0]?.id, orderA.id);
+    assert.equal(dashBody.orders[0]?.createdAt, orderA.createdAt);
+    assert.deepEqual(dashBody.analytics, {
+      totalSalesRevenue: 34,
+      totalOrders: 1,
+      pendingOrders: 0,
+      totalStoreVisits: 5,
+    });
+
+    // Delete confirmed Order A (34 OMR) -> totalOrders=0, revenue=0, pending=0, visits still 5
+    const delA = await invokeVercelApi({
+      method: 'DELETE',
+      url: `/api/index?__apiPath=admin/orders/${orderA.id}`,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(delA.statusCode, 200);
+    assert.deepEqual(delA.json<{ analytics: Record<string, number> }>().analytics, {
+      totalSalesRevenue: 0,
+      totalOrders: 0,
+      pendingOrders: 0,
+      totalStoreVisits: 5,
+    });
   } finally {
     resetTestVercelTmpData();
     if (prevVercel === undefined) delete process.env.VERCEL;

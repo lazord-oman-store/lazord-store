@@ -1,6 +1,10 @@
 import { useRef } from 'react';
 import { Instagram } from 'lucide-react';
-import { normalizeSeasonalTheme, type SeasonalThemeId } from '../lib/seasonalTheme';
+import {
+  normalizeSeasonalTheme,
+  type SeasonalDecorationConfig,
+  type SeasonalThemeId,
+} from '../lib/seasonalTheme';
 import { LAZORD_INSTAGRAM_URL, LAZORD_WHATSAPP_DIRECT_URL } from '../lib/storeLogic';
 import type { StoreSettings } from '../types/store';
 import { BrandLogo } from './BrandLogo';
@@ -10,10 +14,16 @@ import { WhatsAppIcon } from './WhatsAppIcon';
 interface StoreFooterProps {
   settings: StoreSettings;
   seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
   onSecretAdminTrigger: () => void;
 }
 
-export function StoreFooter({ settings, seasonalTheme, onSecretAdminTrigger }: StoreFooterProps) {
+export function StoreFooter({
+  settings,
+  seasonalTheme,
+  seasonalConfig,
+  onSecretAdminTrigger,
+}: StoreFooterProps) {
   const clickCountRef = useRef(0);
   const lastClickTimeRef = useRef(0);
   const activeTheme = normalizeSeasonalTheme(seasonalTheme ?? settings.seasonalTheme);
@@ -35,7 +45,11 @@ export function StoreFooter({ settings, seasonalTheme, onSecretAdminTrigger }: S
 
   return (
     <footer className="relative overflow-hidden bg-[#141311] text-[#CFC7B8] border-t border-[#2B2721]">
-      <SeasonalHeroDecorations theme={activeTheme} compact />
+      <SeasonalHeroDecorations
+        theme={activeTheme}
+        config={seasonalConfig ?? settings.seasonalConfig}
+        compact
+      />
       <div className="relative z-10 max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-6 sm:gap-8 pb-8 sm:pb-10 border-b border-[#2A2620]">
           <div className="md:col-span-6 space-y-4">

@@ -1,14 +1,18 @@
 import { Plus } from 'lucide-react';
+import type { SeasonalDecorationConfig, SeasonalThemeId } from '../lib/seasonalTheme';
 import { getCategoryLabelAr, isProductOutOfStock } from '../lib/storeLogic';
 import type { Product } from '../types/store';
 import { OmrPrice } from './OmrPrice';
 import { SafeStoreImage } from './SafeStoreImage';
+import { SeasonalProductCardFrame } from './SeasonalDecorations';
 
 export type CatalogFilter = 'all' | 'perfume' | 'bukhoor';
 
 interface ProductCatalogProps {
   products: Product[];
   activeFilter: CatalogFilter;
+  seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
   onFilterChange: (filter: CatalogFilter) => void;
   onAddToCart: (product: Product) => void;
 }
@@ -106,6 +110,8 @@ function ProductCard({
 export function ProductCatalog({
   products,
   activeFilter,
+  seasonalTheme,
+  seasonalConfig,
   onFilterChange,
   onAddToCart,
 }: ProductCatalogProps) {
@@ -166,11 +172,13 @@ export function ProductCatalog({
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6 lg:gap-8">
           {filtered.map((product) => (
-            <ProductCard
+            <SeasonalProductCardFrame
               key={product.id}
-              product={product}
-              onAddToCart={onAddToCart}
-            />
+              theme={seasonalTheme}
+              config={seasonalConfig}
+            >
+              <ProductCard product={product} onAddToCart={onAddToCart} />
+            </SeasonalProductCardFrame>
           ))}
         </div>
       )}

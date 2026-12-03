@@ -144,13 +144,11 @@ export function computeStoreAnalytics(
   orders: Pick<Order, 'finalTotal' | 'status'>[],
   totalStoreVisits: number
 ): StoreAnalytics {
-  const approvedOrders = orders.filter(
-    (o) => o.status !== 'قيد المراجعة' && o.status !== 'مرفوض'
-  );
-  const totalOrders = approvedOrders.length;
+  const activeOrders = orders.filter((o) => o.status !== 'مرفوض');
+  const totalOrders = activeOrders.length;
   const pendingOrders = orders.filter((o) => o.status === 'قيد المراجعة').length;
   const totalSalesRevenue = roundOmr(
-    approvedOrders.reduce((sum, o) => sum + (Number.isFinite(o.finalTotal) ? o.finalTotal : 0), 0)
+    activeOrders.reduce((sum, o) => sum + (Number.isFinite(o.finalTotal) ? o.finalTotal : 0), 0)
   );
 
   return {
@@ -159,6 +157,166 @@ export function computeStoreAnalytics(
     pendingOrders,
     totalStoreVisits: Math.max(0, Math.floor(totalStoreVisits)),
   };
+}
+
+const ARABIC_MONTHS = [
+  'يناير',
+  'فبراير',
+  'مارس',
+  'أبريل',
+  'مايو',
+  'يونيو',
+  'يوليو',
+  'أغسطس',
+  'سبتمبر',
+  'أكتوبر',
+  'نوفمبر',
+  'ديسمبر',
+] as const;
+
+const ARABIC_WEEKDAYS: Record<string, string> = {
+  Sun: 'الأحد',
+  Mon: 'الاثنين',
+  Tue: 'الثلاثاء',
+  Wed: 'الأربعاء',
+  Thu: 'الخميس',
+  Fri: 'الجمعة',
+  Sat: 'السبت',
+};
+
+export interface MuscatOrderDateTime {
+  isValid: boolean;
+  dateLabel: string;
+  fullDateAr: string;
+  timeLabel: string;
+  weekdayLabel: string;
+  day: number;
+  monthIndex: number;
+  monthNameAr: string;
+  year: number;
+  hour12Padded: string;
+  minutePadded: string;
+  periodAr: 'صباحًا' | 'مساءً';
+  muscatDateKey: string;
+  timestampMs: number;
+}
+
+const MUSCAT_PARTS_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Muscat',
+  weekday: 'short',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+function parseFlexibleTimestamp(raw: unknown): Date | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{10,13}$/.test(trimmed)) {
+    const ms = trimmed.length === 10 ? Number(trimmed) * 1000 : Number(trimmed);
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export function resolveOrderTimestampSource(
+  order: Pick<Order, 'createdAt'> & Partial<Pick<Order, 'updatedAt'>>
+): string {
+  if (parseFlexibleTimestamp(order.createdAt)) {
+    return order.createdAt;
+  }
+  if (order.updatedAt && parseFlexibleTimestamp(order.updatedAt)) {
+    return order.updatedAt;
+  }
+  return '';
+}
+
+export function formatOrderDateTimeMuscat(isoDate: string): MuscatOrderDateTime {
+  const parsed = parseFlexibleTimestamp(isoDate);
+  if (!parsed) {
+    return {
+      isValid: false,
+      dateLabel: 'تاريخ غير مسجل',
+      fullDateAr: 'تاريخ غير مسجل',
+      timeLabel: 'وقت غير مسجل',
+      weekdayLabel: '',
+      day: 0,
+      monthIndex: 0,
+      monthNameAr: '',
+      year: 0,
+      hour12Padded: '00',
+      minutePadded: '00',
+      periodAr: 'صباحًا',
+      muscatDateKey: '',
+      timestampMs: 0,
+    };
+  }
+
+  const parts = MUSCAT_PARTS_FORMATTER.formatToParts(parsed);
+  const getPart = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((p) => p.type === type)?.value ?? '';
+
+  const year = Number.parseInt(getPart('year'), 10) || 1970;
+  const monthNum = Number.parseInt(getPart('month'), 10) || 1;
+  const day = Number.parseInt(getPart('day'), 10) || 1;
+  const hour24 = Number.parseInt(getPart('hour'), 10) % 24;
+  const minuteNum = Number.parseInt(getPart('minute'), 10) || 0;
+  const weekdayShort = getPart('weekday');
+
+  const monthIndex = Math.min(11, Math.max(0, monthNum - 1));
+  const monthNameAr = ARABIC_MONTHS[monthIndex];
+  const weekdayLabel = ARABIC_WEEKDAYS[weekdayShort] || '';
+
+  const periodAr: 'صباحًا' | 'مساءً' = hour24 < 12 ? 'صباحًا' : 'مساءً';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  const hour12Padded = String(hour12).padStart(2, '0');
+  const minutePadded = String(minuteNum).padStart(2, '0');
+
+  const dateLabel = `${day} ${monthNameAr} ${year}`;
+  const fullDateAr = weekdayLabel ? `${weekdayLabel}، ${dateLabel}` : dateLabel;
+  const muscatDateKey = `${year}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  return {
+    isValid: true,
+    dateLabel,
+    fullDateAr,
+    timeLabel: `${hour12Padded}:${minutePadded} ${periodAr}`,
+    weekdayLabel,
+    day,
+    monthIndex,
+    monthNameAr,
+    year,
+    hour12Padded,
+    minutePadded,
+    periodAr,
+    muscatDateKey,
+    timestampMs: parsed.getTime(),
+  };
+}
+
+export function getMuscatTodayDateKey(now: Date = new Date()): string {
+  return formatOrderDateTimeMuscat(now.toISOString()).muscatDateKey;
+}
+
+export function sortOrdersByCreatedAt<T extends Pick<Order, 'createdAt'>>(
+  orders: T[],
+  direction: 'newest' | 'oldest' = 'newest'
+): T[] {
+  return [...orders].sort((a, b) => {
+    const timeA = parseFlexibleTimestamp(a.createdAt)?.getTime() ?? 0;
+    const timeB = parseFlexibleTimestamp(b.createdAt)?.getTime() ?? 0;
+    return direction === 'newest' ? timeB - timeA : timeA - timeB;
+  });
 }
 
 export const LAZORD_WHATSAPP_NUMBER = '96879115527';

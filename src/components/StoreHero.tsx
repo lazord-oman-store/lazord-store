@@ -1,16 +1,26 @@
 import { useState } from 'react';
 import { ArrowDownLeft } from 'lucide-react';
-import { normalizeSeasonalTheme, type SeasonalThemeId } from '../lib/seasonalTheme';
+import {
+  normalizeSeasonalTheme,
+  type SeasonalDecorationConfig,
+  type SeasonalThemeId,
+} from '../lib/seasonalTheme';
 import { BrandLogo } from './BrandLogo';
 import { SeasonalHeroDecorations } from './SeasonalDecorations';
 
 interface StoreHeroProps {
   brandBio: string;
   seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
   onExploreCatalog: () => void;
 }
 
-export function StoreHero({ brandBio, seasonalTheme, onExploreCatalog }: StoreHeroProps) {
+export function StoreHero({
+  brandBio,
+  seasonalTheme,
+  seasonalConfig,
+  onExploreCatalog,
+}: StoreHeroProps) {
   const [imgError, setImgError] = useState(false);
   const activeTheme = normalizeSeasonalTheme(seasonalTheme);
 
@@ -19,7 +29,7 @@ export function StoreHero({ brandBio, seasonalTheme, onExploreCatalog }: StoreHe
       id="top"
       className="relative overflow-hidden bg-[#141311] text-[#FAF8F4] border-b border-[#2B2721]"
     >
-      <SeasonalHeroDecorations theme={activeTheme} />
+      <SeasonalHeroDecorations theme={activeTheme} config={seasonalConfig} />
       <div
         className={`relative z-10 max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 ${
           activeTheme !== 'default' ? 'pt-10 pb-10 sm:pt-16 sm:pb-12 lg:py-20' : 'py-8 sm:py-12 lg:py-20'

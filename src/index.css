@@ -67,12 +67,12 @@
 
 @keyframes lazord-gold-float {
   0%, 100% {
-    opacity: 0.55;
-    transform: translateY(0px) scale(0.96);
+    opacity: 0.65;
+    transform: translateY(0px) scale(0.97);
   }
   50% {
-    opacity: 0.95;
-    transform: translateY(-4px) scale(1.05);
+    opacity: 0.98;
+    transform: translateY(-5px) scale(1.04);
   }
 }
 
@@ -113,27 +113,47 @@
 
 @keyframes lazord-firework-burst {
   0%, 100% {
-    opacity: 0.28;
-    transform: scale(0.76);
+    opacity: 0.34;
+    transform: scale(0.78);
   }
   45% {
-    opacity: 0.96;
-    transform: scale(1.06);
+    opacity: 0.98;
+    transform: scale(1.07);
   }
   75% {
-    opacity: 0.55;
-    transform: scale(1.12);
+    opacity: 0.62;
+    transform: scale(1.13);
   }
 }
 
 @keyframes lazord-aura-breathe {
   0%, 100% {
-    opacity: 0.55;
+    opacity: 0.62;
     transform: scale(0.98);
   }
   50% {
-    opacity: 0.95;
-    transform: scale(1.03);
+    opacity: 0.98;
+    transform: scale(1.035);
+  }
+}
+
+@keyframes lazord-cinematic-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0px) scale(1);
+  }
+}
+
+@keyframes lazord-ribbon-shimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(220%);
   }
 }
 
@@ -182,6 +202,28 @@
   animation: lazord-aura-breathe 5.2s ease-in-out infinite;
 }
 
+.lazord-cinematic-enter {
+  animation: lazord-cinematic-enter 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.lazord-ribbon-shimmer {
+  animation: lazord-ribbon-shimmer 7.5s ease-in-out infinite;
+}
+
+.lazord-seasonal-motion-off .lazord-lantern-sway,
+.lazord-seasonal-motion-off .lazord-lantern-sway-alt,
+.lazord-seasonal-motion-off .lazord-star-twinkle,
+.lazord-seasonal-motion-off .lazord-gold-float,
+.lazord-seasonal-motion-off .lazord-bunting-sway,
+.lazord-seasonal-motion-off .lazord-balloon-drift,
+.lazord-seasonal-motion-off .lazord-confetti-shimmer,
+.lazord-seasonal-motion-off .lazord-firework-burst,
+.lazord-seasonal-motion-off .lazord-aura-breathe,
+.lazord-seasonal-motion-off .lazord-cinematic-enter,
+.lazord-seasonal-motion-off .lazord-ribbon-shimmer {
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
@@ -195,7 +237,9 @@
   .lazord-balloon-drift,
   .lazord-confetti-shimmer,
   .lazord-firework-burst,
-  .lazord-aura-breathe {
+  .lazord-aura-breathe,
+  .lazord-cinematic-enter,
+  .lazord-ribbon-shimmer {
     animation: none !important;
   }
 }

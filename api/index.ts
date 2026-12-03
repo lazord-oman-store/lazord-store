@@ -82,6 +82,26 @@ const SEASONAL_THEME_IDS: readonly SeasonalThemeId[] = [
   'oman_national_day',
 ] as const;
 
+type SeasonalIntensity = 'calm' | 'balanced' | 'cinematic';
+
+interface SeasonalDecorationConfig {
+  intensity: SeasonalIntensity;
+  motionEnabled: boolean;
+  showParticles: boolean;
+  showSideOrnaments: boolean;
+  showSectionOrnaments: boolean;
+  showInteractiveEffects: boolean;
+}
+
+const DEFAULT_SEASONAL_CONFIG: SeasonalDecorationConfig = {
+  intensity: 'cinematic',
+  motionEnabled: true,
+  showParticles: true,
+  showSideOrnaments: true,
+  showSectionOrnaments: true,
+  showInteractiveEffects: true,
+};
+
 function isValidSeasonalThemeId(value: unknown): value is SeasonalThemeId {
   return (
     typeof value === 'string' &&
@@ -93,6 +113,37 @@ function normalizeSeasonalTheme(value: unknown): SeasonalThemeId {
   return isValidSeasonalThemeId(value) ? (value.trim() as SeasonalThemeId) : 'default';
 }
 
+function normalizeSeasonalConfig(
+  raw: unknown,
+  fallback: SeasonalDecorationConfig = DEFAULT_SEASONAL_CONFIG
+): SeasonalDecorationConfig {
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<SeasonalDecorationConfig>;
+  const intensity: SeasonalIntensity =
+    input.intensity === 'calm' || input.intensity === 'balanced' || input.intensity === 'cinematic'
+      ? input.intensity
+      : fallback.intensity;
+
+  return {
+    intensity,
+    motionEnabled:
+      typeof input.motionEnabled === 'boolean' ? input.motionEnabled : fallback.motionEnabled,
+    showParticles:
+      typeof input.showParticles === 'boolean' ? input.showParticles : fallback.showParticles,
+    showSideOrnaments:
+      typeof input.showSideOrnaments === 'boolean'
+        ? input.showSideOrnaments
+        : fallback.showSideOrnaments,
+    showSectionOrnaments:
+      typeof input.showSectionOrnaments === 'boolean'
+        ? input.showSectionOrnaments
+        : fallback.showSectionOrnaments,
+    showInteractiveEffects:
+      typeof input.showInteractiveEffects === 'boolean'
+        ? input.showInteractiveEffects
+        : fallback.showInteractiveEffects,
+  };
+}
+
 interface StoreSettings {
   brandName: string;
   brandBio: string;
@@ -101,6 +152,7 @@ interface StoreSettings {
   whatsappNumber: string;
   currencyLabel: string;
   seasonalTheme: SeasonalThemeId;
+  seasonalConfig: SeasonalDecorationConfig;
 }
 
 interface AdminCredentialRecord {
@@ -166,6 +218,7 @@ const INITIAL_SEED_STATE: PersistedStoreState = {
     whatsappNumber: '96879115527',
     currencyLabel: 'ر.ع',
     seasonalTheme: 'default',
+    seasonalConfig: { ...DEFAULT_SEASONAL_CONFIG },
   },
   products: [
     {
@@ -349,6 +402,7 @@ function normalizeStoreState(raw: unknown): PersistedStoreState {
     loadedSettings.whatsappNumber = '96879115527';
   }
   loadedSettings.seasonalTheme = normalizeSeasonalTheme(loadedSettings.seasonalTheme);
+  loadedSettings.seasonalConfig = normalizeSeasonalConfig(loadedSettings.seasonalConfig);
   const normalizedProducts: Product[] = Array.isArray(parsed.products)
     ? parsed.products
         .filter((item): item is Product => Boolean(item && typeof item === 'object'))
@@ -358,9 +412,31 @@ function normalizeStoreState(raw: unknown): PersistedStoreState {
         }))
     : seed.products;
 
+  const normalizedOrders: Order[] = Array.isArray(parsed.orders)
+    ? parsed.orders
+        .filter((item): item is Order => Boolean(item && typeof item === 'object'))
+        .map((item) => {
+          const existingCreatedAt =
+            typeof item.createdAt === 'string' && item.createdAt.trim()
+              ? item.createdAt.trim()
+              : typeof item.updatedAt === 'string' && item.updatedAt.trim()
+                ? item.updatedAt.trim()
+                : '';
+          const existingUpdatedAt =
+            typeof item.updatedAt === 'string' && item.updatedAt.trim()
+              ? item.updatedAt.trim()
+              : existingCreatedAt;
+          return {
+            ...item,
+            createdAt: existingCreatedAt,
+            updatedAt: existingUpdatedAt,
+          };
+        })
+    : seed.orders;
+
   return {
     products: normalizedProducts,
-    orders: Array.isArray(parsed.orders) ? parsed.orders : seed.orders,
+    orders: normalizedOrders,
     promoCodes: Array.isArray(parsed.promoCodes) ? parsed.promoCodes : seed.promoCodes,
     settings: loadedSettings,
     totalStoreVisits:
@@ -478,6 +554,14 @@ async function writeStoreState(state: PersistedStoreState): Promise<void> {
   } catch {
     // Keep warm in-memory state if temp disk write is unavailable
   }
+}
+
+let storeMutationQueue: Promise<unknown> = Promise.resolve();
+
+function withStoreMutationLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = storeMutationQueue.then(task, task);
+  storeMutationQueue = next.catch(() => undefined);
+  return next;
 }
 
 function getWarmUploadMap(): Map<string, { contentType: string; data: Buffer }> {
@@ -795,17 +879,23 @@ function calculateCartTotals(
 }
 
 function computeStoreAnalytics(orders: Order[], totalStoreVisits: number) {
-  const approvedOrders = orders.filter(
-    (o) => o.status !== 'قيد المراجعة' && o.status !== 'مرفوض'
-  );
+  const activeOrders = orders.filter((o) => o.status !== 'مرفوض');
   return {
     totalSalesRevenue: roundOmr(
-      approvedOrders.reduce((sum, o) => sum + (Number.isFinite(o.finalTotal) ? o.finalTotal : 0), 0)
+      activeOrders.reduce((sum, o) => sum + (Number.isFinite(o.finalTotal) ? o.finalTotal : 0), 0)
     ),
-    totalOrders: approvedOrders.length,
+    totalOrders: activeOrders.length,
     pendingOrders: orders.filter((o) => o.status === 'قيد المراجعة').length,
     totalStoreVisits: Math.max(0, Math.floor(totalStoreVisits)),
   };
+}
+
+function sortOrdersNewestFirst(orders: Order[]): Order[] {
+  return [...orders].sort((a, b) => {
+    const timeA = Date.parse(a.createdAt) || 0;
+    const timeB = Date.parse(b.createdAt) || 0;
+    return timeB - timeA;
+  });
 }
 
 function sanitizeWhatsAppDigits(phone: string): string {
@@ -1130,10 +1220,13 @@ export default async function handler(
     }
 
     if (method === 'POST' && pathname === '/api/visits') {
-      const state = await readStoreState();
-      state.totalStoreVisits += 1;
-      await writeStoreState(state);
-      sendJson(res, 200, { ok: true, totalStoreVisits: state.totalStoreVisits });
+      const totalStoreVisits = await withStoreMutationLock(async () => {
+        const state = await readStoreState();
+        state.totalStoreVisits += 1;
+        await writeStoreState(state);
+        return state.totalStoreVisits;
+      });
+      sendJson(res, 200, { ok: true, totalStoreVisits });
       return;
     }
 
@@ -1255,89 +1348,96 @@ export default async function handler(
         receiptImageUrl?: string;
       }>(req);
 
-      const state = await readStoreState();
-      const requestedItems = Array.isArray(body.items) ? body.items : [];
-      const cartPairs: { product: Product; quantity: number }[] = [];
-      const orderItems: OrderItem[] = [];
+      const outcome = await withStoreMutationLock(async () => {
+        const state = await readStoreState();
+        const requestedItems = Array.isArray(body.items) ? body.items : [];
+        const cartPairs: { product: Product; quantity: number }[] = [];
+        const orderItems: OrderItem[] = [];
 
-      for (const entry of requestedItems) {
-        const product = state.products.find((p) => p.id === entry.productId);
-        const qty = Math.max(0, Math.floor(Number(entry.quantity) || 0));
-        if (!product || qty <= 0) continue;
-        if (product.outOfStock === true) {
-          sendJson(res, 400, {
-            error: `عذراً، المنتج "${product.nameAr}" نفذت كميته حالياً ولا يمكن إتمام طلبه.`,
+        for (const entry of requestedItems) {
+          const product = state.products.find((p) => p.id === entry.productId);
+          const qty = Math.max(0, Math.floor(Number(entry.quantity) || 0));
+          if (!product || qty <= 0) continue;
+          if (product.outOfStock === true) {
+            return {
+              status: 400 as const,
+              payload: {
+                error: `عذراً، المنتج "${product.nameAr}" نفذت كميته حالياً ولا يمكن إتمام طلبه.`,
+              },
+            };
+          }
+          cartPairs.push({ product, quantity: qty });
+          orderItems.push({
+            productId: product.id,
+            nameAr: product.nameAr,
+            category: product.category,
+            sizeLabel: product.sizeLabel,
+            unitPriceOmr: product.priceOmr,
+            quantity: qty,
+            lineTotalOmr: roundOmr(product.priceOmr * qty),
           });
-          return;
         }
-        cartPairs.push({ product, quantity: qty });
-        orderItems.push({
-          productId: product.id,
-          nameAr: product.nameAr,
-          category: product.category,
-          sizeLabel: product.sizeLabel,
-          unitPriceOmr: product.priceOmr,
-          quantity: qty,
-          lineTotalOmr: roundOmr(product.priceOmr * qty),
-        });
-      }
 
-      const validationError = validateCheckoutInput({
-        customerName: body.customerName || '',
-        customerPhone: body.customerPhone || '',
-        city: body.city || '',
-        address: body.address || '',
-        receiptImageUrl: body.receiptImageUrl || '',
-        itemCount: orderItems.length,
+        const validationError = validateCheckoutInput({
+          customerName: body.customerName || '',
+          customerPhone: body.customerPhone || '',
+          city: body.city || '',
+          address: body.address || '',
+          receiptImageUrl: body.receiptImageUrl || '',
+          itemCount: orderItems.length,
+        });
+
+        if (validationError) {
+          return { status: 400 as const, payload: { error: validationError } };
+        }
+
+        let matchedPromo: PromoCode | null = null;
+        if (body.promoCode && body.promoCode.trim()) {
+          const normalized = normalizePromoInput(body.promoCode);
+          const found = state.promoCodes.find(
+            (p) => normalizePromoInput(p.code) === normalized && p.active
+          );
+          if (!found) {
+            return {
+              status: 400 as const,
+              payload: { error: 'كود الخصم المستخدم غير صالح أو غير مفعّل.' },
+            };
+          }
+          matchedPromo = found;
+        }
+
+        const totals = calculateCartTotals(cartPairs, matchedPromo);
+        const orderNumber = generateNextOrderNumber(state.orders.map((o) => o.orderNumber));
+        const trackingNumber = generateUniqueTrackingNumber(
+          state.orders.map((o) => o.trackingNumber)
+        );
+        const now = new Date().toISOString();
+
+        const newOrder: Order = {
+          id: `ord-${crypto.randomUUID()}`,
+          orderNumber,
+          trackingNumber,
+          customerName: (body.customerName || '').trim(),
+          customerPhone: (body.customerPhone || '').trim(),
+          city: (body.city || '').trim(),
+          address: (body.address || '').trim(),
+          items: orderItems,
+          originalSubtotal: totals.originalSubtotal,
+          promoCodeUsed: totals.appliedCode,
+          discountAmount: totals.discountAmount,
+          finalTotal: totals.finalTotal,
+          receiptImageUrl: (body.receiptImageUrl || '').trim(),
+          status: 'قيد المراجعة',
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        state.orders.unshift(newOrder);
+        await writeStoreState(state);
+        return { status: 201 as const, payload: { order: newOrder } };
       });
 
-      if (validationError) {
-        sendJson(res, 400, { error: validationError });
-        return;
-      }
-
-      let matchedPromo: PromoCode | null = null;
-      if (body.promoCode && body.promoCode.trim()) {
-        const normalized = normalizePromoInput(body.promoCode);
-        const found = state.promoCodes.find(
-          (p) => normalizePromoInput(p.code) === normalized && p.active
-        );
-        if (!found) {
-          sendJson(res, 400, { error: 'كود الخصم المستخدم غير صالح أو غير مفعّل.' });
-          return;
-        }
-        matchedPromo = found;
-      }
-
-      const totals = calculateCartTotals(cartPairs, matchedPromo);
-      const orderNumber = generateNextOrderNumber(state.orders.map((o) => o.orderNumber));
-      const trackingNumber = generateUniqueTrackingNumber(
-        state.orders.map((o) => o.trackingNumber)
-      );
-      const now = new Date().toISOString();
-
-      const newOrder: Order = {
-        id: `ord-${crypto.randomUUID()}`,
-        orderNumber,
-        trackingNumber,
-        customerName: (body.customerName || '').trim(),
-        customerPhone: (body.customerPhone || '').trim(),
-        city: (body.city || '').trim(),
-        address: (body.address || '').trim(),
-        items: orderItems,
-        originalSubtotal: totals.originalSubtotal,
-        promoCodeUsed: totals.appliedCode,
-        discountAmount: totals.discountAmount,
-        finalTotal: totals.finalTotal,
-        receiptImageUrl: (body.receiptImageUrl || '').trim(),
-        status: 'قيد المراجعة',
-        createdAt: now,
-        updatedAt: now,
-      };
-
-      state.orders.unshift(newOrder);
-      await writeStoreState(state);
-      sendJson(res, 201, { order: newOrder });
+      sendJson(res, outcome.status, outcome.payload);
       return;
     }
 
@@ -1509,10 +1609,11 @@ export default async function handler(
       }
 
       if (method === 'GET' && pathname === '/api/admin/dashboard') {
-        const analytics = computeStoreAnalytics(state.orders, state.totalStoreVisits);
+        const sortedOrders = sortOrdersNewestFirst(state.orders);
+        const analytics = computeStoreAnalytics(sortedOrders, state.totalStoreVisits);
         sendJson(res, 200, {
           analytics,
-          orders: state.orders,
+          orders: sortedOrders,
           products: state.products,
           promoCodes: state.promoCodes,
           settings: state.settings,
@@ -1530,20 +1631,58 @@ export default async function handler(
           return;
         }
 
-        const order = state.orders.find((o) => o.id === id);
-        if (!order) {
+        const result = await withStoreMutationLock(async () => {
+          const latestState = await readStoreState();
+          const order = latestState.orders.find((o) => o.id === id);
+          if (!order) {
+            return null;
+          }
+          order.status = status;
+          order.updatedAt = new Date().toISOString();
+          await writeStoreState(latestState);
+          return {
+            order,
+            analytics: computeStoreAnalytics(latestState.orders, latestState.totalStoreVisits),
+          };
+        });
+
+        if (!result) {
           sendJson(res, 404, { error: 'الطلب غير موجود.' });
           return;
         }
 
-        order.status = status;
-        order.updatedAt = new Date().toISOString();
-        await writeStoreState(state);
+        sendJson(res, 200, result);
+        return;
+      }
 
-        sendJson(res, 200, {
-          order,
-          analytics: computeStoreAnalytics(state.orders, state.totalStoreVisits),
+      const orderDeleteMatch = /^\/api\/admin\/orders\/([^/]+)$/.exec(pathname);
+      if (method === 'DELETE' && orderDeleteMatch) {
+        const id = decodeURIComponent(orderDeleteMatch[1]).trim();
+        if (!id || id.length > 128) {
+          sendJson(res, 400, { error: 'معرّف الطلب غير صالح.' });
+          return;
+        }
+
+        const result = await withStoreMutationLock(async () => {
+          const latestState = await readStoreState();
+          const index = latestState.orders.findIndex((o) => o.id === id);
+          if (index === -1) {
+            return null;
+          }
+          latestState.orders.splice(index, 1);
+          await writeStoreState(latestState);
+          return {
+            deletedOrderId: id,
+            analytics: computeStoreAnalytics(latestState.orders, latestState.totalStoreVisits),
+          };
         });
+
+        if (!result) {
+          sendJson(res, 404, { error: 'الطلب غير موجود أو تم حذفه مسبقاً.' });
+          return;
+        }
+
+        sendJson(res, 200, result);
         return;
       }
 
@@ -1755,6 +1894,13 @@ export default async function handler(
             body.seasonalTheme !== undefined
               ? normalizeSeasonalTheme(body.seasonalTheme)
               : normalizeSeasonalTheme(state.settings.seasonalTheme),
+          seasonalConfig:
+            body.seasonalConfig !== undefined
+              ? normalizeSeasonalConfig(
+                  body.seasonalConfig,
+                  normalizeSeasonalConfig(state.settings.seasonalConfig)
+                )
+              : normalizeSeasonalConfig(state.settings.seasonalConfig),
         };
         await writeStoreState(state);
         sendJson(res, 200, { settings: state.settings });
@@ -1762,18 +1908,31 @@ export default async function handler(
       }
 
       if ((method === 'PUT' || method === 'POST') && pathname === '/api/admin/seasonal-theme') {
-        const body = await readJsonBody<{ seasonalTheme?: unknown }>(req);
+        const body = await readJsonBody<{
+          seasonalTheme?: unknown;
+          seasonalConfig?: unknown;
+        }>(req);
         if (!isValidSeasonalThemeId(body.seasonalTheme)) {
           sendJson(res, 400, { error: 'يرجى اختيار زينة موسمية صالحة من القائمة.' });
           return;
         }
         const nextTheme = normalizeSeasonalTheme(body.seasonalTheme);
+        const currentConfig = normalizeSeasonalConfig(state.settings.seasonalConfig);
+        const nextConfig =
+          body.seasonalConfig !== undefined
+            ? normalizeSeasonalConfig(body.seasonalConfig, currentConfig)
+            : currentConfig;
         state.settings = {
           ...state.settings,
           seasonalTheme: nextTheme,
+          seasonalConfig: nextConfig,
         };
         await writeStoreState(state);
-        sendJson(res, 200, { seasonalTheme: nextTheme, settings: state.settings });
+        sendJson(res, 200, {
+          seasonalTheme: nextTheme,
+          seasonalConfig: nextConfig,
+          settings: state.settings,
+        });
         return;
       }
 

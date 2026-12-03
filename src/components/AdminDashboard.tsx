@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Bell,
+  Calendar,
   Check,
   Clock,
   Edit3,
@@ -9,9 +10,11 @@ import {
   KeyRound,
   LogOut,
   Package,
+  Play,
   Plus,
   Receipt,
   Settings,
+  Sliders,
   Sparkles,
   Tag,
   Trash2,
@@ -28,14 +31,22 @@ import {
 import { playOrderChime, unlockOrderAudioContext } from '../lib/soundChime';
 import { readImageFileAsUploadDataUrl } from '../lib/imageUpload';
 import {
+  DEFAULT_SEASONAL_CONFIG,
+  SEASONAL_INTENSITY_OPTIONS,
   SEASONAL_THEME_OPTIONS,
   getSeasonalThemeOption,
+  normalizeSeasonalConfig,
   normalizeSeasonalTheme,
+  type SeasonalDecorationConfig,
   type SeasonalThemeId,
 } from '../lib/seasonalTheme';
 import {
   formatOmr,
+  formatOrderDateTimeMuscat,
   getCategoryLabelAr,
+  getMuscatTodayDateKey,
+  resolveOrderTimestampSource,
+  sortOrdersByCreatedAt,
 } from '../lib/storeLogic';
 import { storeRepository, UnauthorizedError } from '../services/storeRepository';
 import { BrandLogo } from './BrandLogo';
@@ -60,9 +71,11 @@ import {
 
 interface AdminDashboardProps {
   seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
   onLogout: () => void;
   onUnauthorized: () => void;
   onExitToStore: () => void;
+  onTrySeasonalTheme?: (themeId: SeasonalThemeId, config: SeasonalDecorationConfig) => void;
   onStorefrontUpdated: () => void;
 }
 
@@ -82,9 +95,11 @@ function readInitialSoundMuted(): boolean {
 
 export function AdminDashboard({
   seasonalTheme,
+  seasonalConfig,
   onLogout,
   onUnauthorized,
   onExitToStore,
+  onTrySeasonalTheme,
   onStorefrontUpdated,
 }: AdminDashboardProps) {
   const [data, setData] = useState<AdminDashboardData | null>(null);
@@ -92,16 +107,21 @@ export function AdminDashboard({
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<AdminTab>('orders');
   const [orderFilter, setOrderFilter] = useState<'all' | 'pending'>('all');
+  const [orderSort, setOrderSort] = useState<'newest' | 'oldest'>('newest');
+  const [orderDateFilter, setOrderDateFilter] = useState<string>('all');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => readInitialSoundMuted());
   const [latestIncomingOrderNumber, setLatestIncomingOrderNumber] = useState<string | null>(null);
 
   const knownOrderIdsRef = useRef<Set<string> | null>(null);
+  const mutationEpochRef = useRef(0);
   const soundMutedRef = useRef(soundMuted);
   soundMutedRef.current = soundMuted;
 
-  // Receipt image modal
+  // Receipt & delete confirmation modals
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+  const [pendingDeleteOrder, setPendingDeleteOrder] = useState<Order | null>(null);
+  const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
   // Product form state
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -130,6 +150,9 @@ export function AdminDashboard({
 
   // Seasonal store decorations state
   const [selectedSeasonalTheme, setSelectedSeasonalTheme] = useState<SeasonalThemeId>('default');
+  const [draftSeasonalConfig, setDraftSeasonalConfig] = useState<SeasonalDecorationConfig>(() =>
+    normalizeSeasonalConfig(seasonalConfig)
+  );
   const [savingSeasonalTheme, setSavingSeasonalTheme] = useState(false);
   const [previewModalTheme, setPreviewModalTheme] = useState<SeasonalThemeId | null>(null);
   const [previewModalViewport, setPreviewModalViewport] = useState<'desktop' | 'mobile'>('desktop');
@@ -163,8 +186,12 @@ export function AdminDashboard({
         setLoading(true);
         setError(null);
       }
+      const requestEpoch = mutationEpochRef.current;
       try {
         const res = await storeRepository.getAdminDashboard();
+        if (silent && requestEpoch !== mutationEpochRef.current) {
+          return;
+        }
         const newlyArrived = detectNewPendingOrders(knownOrderIdsRef.current, res.orders);
         knownOrderIdsRef.current = collectOrderIdSet(res.orders);
 
@@ -175,6 +202,7 @@ export function AdminDashboard({
           setWhatsappNum(res.settings.whatsappNumber);
           setBrandBio(res.settings.brandBio);
           setSelectedSeasonalTheme(normalizeSeasonalTheme(res.settings.seasonalTheme));
+          setDraftSeasonalConfig(normalizeSeasonalConfig(res.settings.seasonalConfig));
         }
 
         if (newlyArrived.length > 0) {
@@ -271,6 +299,7 @@ export function AdminDashboard({
   };
 
   const handleStatusChange = async (orderId: string, status: OrderStatus) => {
+    mutationEpochRef.current += 1;
     try {
       const res = await storeRepository.updateOrderStatus(orderId, status);
       setData((prev) =>
@@ -285,6 +314,37 @@ export function AdminDashboard({
       showToast(`تم تحديث حالة الطلب ${res.order.orderNumber} إلى "${status}"`);
     } catch (err) {
       handleAdminError(err, 'تعذر تحديث حالة الطلب.');
+    }
+  };
+
+  const handleConfirmDeleteOrder = async () => {
+    if (!pendingDeleteOrder || deletingOrderId) return;
+    const targetOrder = pendingDeleteOrder;
+    mutationEpochRef.current += 1;
+    setDeletingOrderId(targetOrder.id);
+    setError(null);
+    try {
+      const res = await storeRepository.deleteOrder(targetOrder.id);
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextOrders = prev.orders.filter((o) => o.id !== targetOrder.id);
+        knownOrderIdsRef.current = collectOrderIdSet(nextOrders);
+        return {
+          ...prev,
+          analytics: res.analytics,
+          orders: nextOrders,
+        };
+      });
+      if (receiptOrder?.id === targetOrder.id) {
+        setReceiptOrder(null);
+      }
+      setPendingDeleteOrder(null);
+      showToast(`تم حذف الطلب ${targetOrder.orderNumber} وتحديث الإحصائيات بنجاح.`);
+    } catch (err) {
+      setPendingDeleteOrder(null);
+      handleAdminError(err, 'تعذر حذف الطلب. ربما تم حذفه مسبقاً.');
+    } finally {
+      setDeletingOrderId(null);
     }
   };
 
@@ -497,14 +557,19 @@ export function AdminDashboard({
     }
   };
 
-  const handleSaveSeasonalTheme = async (targetTheme: SeasonalThemeId = selectedSeasonalTheme) => {
+  const handleSaveSeasonalTheme = async (
+    targetTheme: SeasonalThemeId = selectedSeasonalTheme,
+    targetConfig: SeasonalDecorationConfig = draftSeasonalConfig
+  ) => {
     setSelectedSeasonalTheme(targetTheme);
+    setDraftSeasonalConfig(targetConfig);
     setSavingSeasonalTheme(true);
     setError(null);
     try {
-      const updated = await storeRepository.updateSeasonalTheme(targetTheme);
+      const updated = await storeRepository.updateSeasonalTheme(targetTheme, targetConfig);
       setData((prev) => (prev ? { ...prev, settings: updated } : prev));
       setSelectedSeasonalTheme(normalizeSeasonalTheme(updated.seasonalTheme));
+      setDraftSeasonalConfig(normalizeSeasonalConfig(updated.seasonalConfig));
       onStorefrontUpdated();
       const option = getSeasonalThemeOption(updated.seasonalTheme);
       showToast(
@@ -575,15 +640,18 @@ export function AdminDashboard({
   const activeSeasonalTheme = normalizeSeasonalTheme(
     data?.settings.seasonalTheme ?? seasonalTheme
   );
+  const activeSeasonalConfig = normalizeSeasonalConfig(
+    data?.settings.seasonalConfig ?? seasonalConfig ?? DEFAULT_SEASONAL_CONFIG
+  );
 
   return (
     <div className="min-h-screen bg-[#FAF8F4] text-[#181715] overflow-x-clip">
-      <SeasonalGreetingBanner theme={activeSeasonalTheme} />
-      <SeasonalPageCanvas theme={activeSeasonalTheme} variant="admin" />
+      <SeasonalGreetingBanner theme={activeSeasonalTheme} config={activeSeasonalConfig} />
+      <SeasonalPageCanvas theme={activeSeasonalTheme} config={activeSeasonalConfig} variant="admin" />
 
       {/* Protected Dashboard Header */}
       <header className="sticky top-0 z-30 overflow-hidden bg-[#141311] text-[#FAF8F4] border-b border-[#2D2923]">
-        <SeasonalHeroDecorations theme={activeSeasonalTheme} compact />
+        <SeasonalHeroDecorations theme={activeSeasonalTheme} config={activeSeasonalConfig} compact />
         <div className="relative z-10 max-w-[1320px] mx-auto px-3 sm:px-6 lg:px-8 min-h-[68px] sm:h-[72px] py-2 sm:py-0 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <BrandLogo
@@ -824,85 +892,160 @@ export function AdminDashboard({
             </div>
 
             {/* TAB 1: Orders & Receipt Management */}
-            {activeTab === 'orders' && (
-              <section id="admin-orders-section" className="space-y-4 scroll-mt-20">
-                {/* Pending Orders Alert Banner & Filter Bar */}
-                <div className="bg-white border border-[#E7E0D2] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5">
-                    <Clock
-                      className={`w-4 h-4 shrink-0 ${
-                        data.analytics.pendingOrders > 0 ? 'text-amber-700' : 'text-[#615B52]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <p data-testid="pending-orders-alert" className="text-sm font-medium text-[#181715]">
-                      {data.analytics.pendingOrders > 0 ? (
-                        <>
-                          الطلبات الجديدة / قيد المراجعة:{' '}
-                          <span className="font-mono font-bold text-amber-800 tabular-nums">
-                            {data.analytics.pendingOrders}
-                          </span>{' '}
-                          بانتظار مراجعة الإيصال والتأكيد
-                        </>
-                      ) : (
-                        'الطلبات الجديدة / قيد المراجعة: لا توجد طلبات معلّقة حالياً'
-                      )}
-                    </p>
-                  </div>
+            {activeTab === 'orders' && (() => {
+              const todayKey = getMuscatTodayDateKey();
+              const availableDateOptions = Array.from(
+                sortOrdersByCreatedAt(data.orders, 'newest').reduce((map, order) => {
+                  const dt = formatOrderDateTimeMuscat(resolveOrderTimestampSource(order));
+                  if (dt.isValid && dt.muscatDateKey && !map.has(dt.muscatDateKey)) {
+                    map.set(dt.muscatDateKey, dt.fullDateAr);
+                  }
+                  return map;
+                }, new Map<string, string>())
+              );
 
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#F2EDE3] border border-[#E2D9C5] rounded-lg self-start sm:self-auto">
-                    <button
-                      type="button"
-                      onClick={() => setOrderFilter('all')}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        orderFilter === 'all'
-                          ? 'bg-[#141311] text-[#FAF8F4]'
-                          : 'text-[#4F4A42] hover:text-[#181715]'
-                      }`}
-                    >
-                      جميع الطلبات ({data.orders.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOrderFilter('pending')}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        orderFilter === 'pending'
-                          ? 'bg-[#141311] text-[#FAF8F4]'
-                          : 'text-[#4F4A42] hover:text-[#181715]'
-                      }`}
-                    >
-                      قيد المراجعة ({data.analytics.pendingOrders})
-                    </button>
+              const filteredOrders = sortOrdersByCreatedAt(
+                data.orders.filter((o) => {
+                  if (orderFilter === 'pending' && o.status !== 'قيد المراجعة') return false;
+                  const dt = formatOrderDateTimeMuscat(resolveOrderTimestampSource(o));
+                  if (orderDateFilter === 'today') {
+                    return dt.muscatDateKey === todayKey;
+                  }
+                  if (orderDateFilter !== 'all') {
+                    return dt.muscatDateKey === orderDateFilter;
+                  }
+                  return true;
+                }),
+                orderSort
+              );
+
+              return (
+              <section id="admin-orders-section" className="space-y-4 scroll-mt-20">
+                {/* Pending Orders Alert Banner & Filter/Sort Toolbar */}
+                <div className="bg-white border border-[#E7E0D2] rounded-xl p-4 flex flex-col gap-3">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <Clock
+                        className={`w-4 h-4 shrink-0 ${
+                          data.analytics.pendingOrders > 0 ? 'text-amber-700' : 'text-[#615B52]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <p data-testid="pending-orders-alert" className="text-sm font-medium text-[#181715]">
+                        {data.analytics.pendingOrders > 0 ? (
+                          <>
+                            الطلبات الجديدة / قيد المراجعة:{' '}
+                            <span className="font-mono font-bold text-amber-800 tabular-nums">
+                              {data.analytics.pendingOrders}
+                            </span>{' '}
+                            بانتظار مراجعة الإيصال والتأكيد
+                          </>
+                        ) : (
+                          'الطلبات الجديدة / قيد المراجعة: لا توجد طلبات معلّقة حالياً'
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center gap-1 p-1 bg-[#F2EDE3] border border-[#E2D9C5] rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => setOrderFilter('all')}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            orderFilter === 'all'
+                              ? 'bg-[#141311] text-[#FAF8F4]'
+                              : 'text-[#4F4A42] hover:text-[#181715]'
+                          }`}
+                        >
+                          جميع الطلبات ({data.orders.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setOrderFilter('pending')}
+                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                            orderFilter === 'pending'
+                              ? 'bg-[#141311] text-[#FAF8F4]'
+                              : 'text-[#4F4A42] hover:text-[#181715]'
+                          }`}
+                        >
+                          قيد المراجعة ({data.analytics.pendingOrders})
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor="admin-orders-date-filter" className="sr-only">
+                          تصفية الطلبات حسب التاريخ
+                        </label>
+                        <select
+                          id="admin-orders-date-filter"
+                          data-testid="orders-date-filter"
+                          value={orderDateFilter}
+                          onChange={(e) => setOrderDateFilter(e.target.value)}
+                          className="px-3 py-1.5 min-h-[36px] bg-[#FAF8F4] border border-[#D7CCB8] rounded-lg text-xs font-medium text-[#181715] focus:outline-none focus:border-[#8E6F2D]"
+                        >
+                          <option value="all">جميع التواريخ</option>
+                          <option value="today">طلبات اليوم (عُمان)</option>
+                          {availableDateOptions.map(([dateKey, label]) => (
+                            <option key={dateKey} value={dateKey}>
+                              {label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <label htmlFor="admin-orders-sort" className="sr-only">
+                          ترتيب الطلبات
+                        </label>
+                        <select
+                          id="admin-orders-sort"
+                          data-testid="orders-sort-select"
+                          value={orderSort}
+                          onChange={(e) => setOrderSort(e.target.value as 'newest' | 'oldest')}
+                          className="px-3 py-1.5 min-h-[36px] bg-[#FAF8F4] border border-[#D7CCB8] rounded-lg text-xs font-medium text-[#181715] focus:outline-none focus:border-[#8E6F2D]"
+                        >
+                          <option value="newest">الترتيب: الأحدث أولاً</option>
+                          <option value="oldest">الترتيب: الأقدم أولاً</option>
+                        </select>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                {data.orders.filter((o) =>
-                  orderFilter === 'pending' ? o.status === 'قيد المراجعة' : true
-                ).length === 0 ? (
+                {filteredOrders.length === 0 ? (
                   <div className="bg-white border border-[#E7E0D2] rounded-xl p-10 text-center text-sm text-[#615B52]">
-                    {orderFilter === 'pending'
-                      ? 'لا توجد طلبات قيد المراجعة حالياً.'
-                      : 'لا توجد طلبات مسجلة حتى الآن.'}
+                    {orderDateFilter !== 'all'
+                      ? 'لا توجد طلبات مطابقة للتاريخ المحدد.'
+                      : orderFilter === 'pending'
+                        ? 'لا توجد طلبات قيد المراجعة حالياً.'
+                        : 'لا توجد طلبات مسجلة حتى الآن.'}
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {data.orders
-                      .filter((o) =>
-                        orderFilter === 'pending' ? o.status === 'قيد المراجعة' : true
-                      )
-                      .map((order) => (
+                    {filteredOrders.map((order) => {
+                      const createdMuscat = formatOrderDateTimeMuscat(
+                        resolveOrderTimestampSource(order)
+                      );
+                      const isPendingOrder = order.status === 'قيد المراجعة';
+                      const statusBadgeClass = isPendingOrder
+                        ? 'px-2.5 py-1 rounded-md bg-amber-100 border border-amber-300 text-amber-900'
+                        : order.status === 'مرفوض'
+                          ? 'px-2.5 py-1 rounded-md bg-red-50 border border-red-200 text-red-700'
+                          : order.status === 'تم تأكيد الدفع' || order.status === 'تم التوصيل'
+                            ? 'px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800'
+                            : 'px-2.5 py-1 rounded-md bg-[#F2EDE3] border border-[#DDD3C0] text-[#3B3731]';
+
+                      return (
                       <article
                         key={order.id}
                         data-testid={`admin-order-${order.orderNumber}`}
-                        className={`rounded-xl p-5 space-y-4 border ${
-                          order.status === 'قيد المراجعة'
-                            ? 'bg-amber-50/35 border-amber-300'
+                        className={`rounded-xl p-4 sm:p-5 space-y-4 border transition-colors ${
+                          isPendingOrder
+                            ? 'bg-amber-50/35 border-amber-300 shadow-xs'
                             : 'bg-white border-[#E7E0D2]'
                         }`}
                       >
                         <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-[#F2EDE3]">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-3 text-sm">
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-sm">
                               <span className="font-mono font-bold text-base text-[#181715] tabular-nums">
                                 {order.orderNumber}
                               </span>
@@ -917,28 +1060,19 @@ export function AdminDashboard({
                               </span>
                               <span
                                 data-testid={
-                                  order.status === 'قيد المراجعة'
-                                    ? 'pending-order-badge'
-                                    : undefined
+                                  isPendingOrder ? 'pending-order-badge' : 'order-status-badge'
                                 }
-                                className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
-                                  order.status === 'قيد المراجعة'
-                                    ? 'px-2.5 py-1 rounded-md bg-amber-100 border border-amber-300 text-amber-900'
-                                    : order.status === 'مرفوض'
-                                      ? 'text-red-700'
-                                      : 'text-[#181715]'
-                                }`}
+                                className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusBadgeClass}`}
                               >
-                                {order.status === 'قيد المراجعة' && (
+                                {isPendingOrder && (
                                   <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                                 )}
                                 <span>
-                                  {order.status === 'قيد المراجعة'
-                                    ? 'طلب جديد · قيد المراجعة'
-                                    : order.status}
+                                  {isPendingOrder ? 'طلب جديد · قيد المراجعة' : order.status}
                                 </span>
                               </span>
                             </div>
+
                             <p className="text-sm text-[#4F4A42]">
                               {order.customerName} ·{' '}
                               <span dir="ltr" className="font-mono">
@@ -946,11 +1080,37 @@ export function AdminDashboard({
                               </span>{' '}
                               · {order.city} — {order.address}
                             </p>
+
+                            {/* Muscat (UTC+4) Original Order Date & Time */}
+                            <div
+                              data-testid={`order-datetime-${order.orderNumber}`}
+                              className="inline-flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#DFD5C0] text-xs text-[#4F4A42]"
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 text-[#8E6F2D] shrink-0" aria-hidden="true" />
+                                <span className="font-medium text-[#181715]">
+                                  {createdMuscat.fullDateAr}
+                                </span>
+                              </span>
+                              <span className="hidden sm:inline text-[#C9BEA8]" aria-hidden="true">
+                                |
+                              </span>
+                              <span className="inline-flex items-center gap-1.5">
+                                <Clock className="w-3.5 h-3.5 text-[#8E6F2D] shrink-0" aria-hidden="true" />
+                                <strong className="font-semibold text-[#181715]">وقت الطلب:</strong>
+                                <span className="font-medium text-[#181715]">
+                                  {createdMuscat.timeLabel}
+                                </span>
+                              </span>
+                            </div>
                           </div>
 
-                          <div className="text-end">
+                          <div className="text-end shrink-0">
                             <p className="text-xs text-[#615B52]">الإجمالي النهائي</p>
-                            <p className="text-lg font-bold text-[#8E6F2D]">
+                            <p
+                              data-testid={`order-total-${order.orderNumber}`}
+                              className="text-lg font-bold text-[#8E6F2D]"
+                            >
                               <OmrPrice amount={order.finalTotal} />
                             </p>
                             {order.promoCodeUsed && (
@@ -978,7 +1138,7 @@ export function AdminDashboard({
                               type="button"
                               onClick={() => setReceiptOrder(order)}
                               className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg cursor-pointer whitespace-nowrap transition-colors ${
-                                order.status === 'قيد المراجعة'
+                                isPendingOrder
                                   ? 'bg-[#FFF7E6] border border-[#B59449] hover:bg-[#F7ECD1] text-[#181715]'
                                   : 'bg-[#F2EDE3] hover:bg-[#E6DEC9] text-[#181715]'
                               }`}
@@ -1004,9 +1164,21 @@ export function AdminDashboard({
                               <X className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>رفض الطلب</span>
                             </button>
+
+                            <button
+                              type="button"
+                              disabled={deletingOrderId === order.id}
+                              onClick={() => setPendingDeleteOrder(order)}
+                              aria-label={`حذف الطلب ${order.orderNumber}`}
+                              data-testid={`delete-order-btn-${order.orderNumber}`}
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <span>حذف الطلب</span>
+                            </button>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                          <div className="flex items-center gap-2 w-full sm:w-auto">
                             <label htmlFor={`status-${order.id}`} className="sr-only">
                               تحديث حالة الطلب {order.orderNumber}
                             </label>
@@ -1027,11 +1199,13 @@ export function AdminDashboard({
                           </div>
                         </div>
                       </article>
-                      ))}
+                      );
+                    })}
                   </div>
                 )}
               </section>
-            )}
+              );
+            })()}
 
             {/* TAB 2: Products & Pricing Manager */}
             {activeTab === 'products' && (
@@ -1515,17 +1689,31 @@ export function AdminDashboard({
                             </div>
                           </button>
 
-                          {/* Per-Card Action Bar: Preview + Activate / Deactivate */}
-                          <div className="px-4 pb-4 pt-2 border-t border-[#EFE8DA] flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              data-testid={`preview-seasonal-theme-${option.id}`}
-                              onClick={() => setPreviewModalTheme(option.id)}
-                              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-[#D7CCB8] bg-white hover:bg-[#F2EDE3] text-[#181715] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-[#8E6F2D]" aria-hidden="true" />
-                              <span>معاينة الزينة</span>
-                            </button>
+                          {/* Per-Card Action Bar: Preview + Live Store Trial + Activate / Deactivate */}
+                          <div className="px-4 pb-4 pt-2.5 border-t border-[#EFE8DA] space-y-2">
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                data-testid={`preview-seasonal-theme-${option.id}`}
+                                onClick={() => setPreviewModalTheme(option.id)}
+                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-[#D7CCB8] bg-white hover:bg-[#F2EDE3] text-[#181715] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-[#8E6F2D]" aria-hidden="true" />
+                                <span>معاينة مباشرة</span>
+                              </button>
+
+                              {onTrySeasonalTheme && option.id !== 'default' && (
+                                <button
+                                  type="button"
+                                  data-testid={`try-seasonal-theme-${option.id}`}
+                                  onClick={() => onTrySeasonalTheme(option.id, draftSeasonalConfig)}
+                                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-[#B59449] bg-[#FAF6EC] hover:bg-[#F3EBDA] text-[#141311] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  <Play className="w-3.5 h-3.5 text-[#8E6F2D]" aria-hidden="true" />
+                                  <span>تجربة على المتجر</span>
+                                </button>
+                              )}
+                            </div>
 
                             {activeSaved && option.id !== 'default' ? (
                               <button
@@ -1533,7 +1721,7 @@ export function AdminDashboard({
                                 disabled={savingSeasonalTheme}
                                 data-testid={`deactivate-seasonal-theme-${option.id}`}
                                 onClick={() => void handleSaveSeasonalTheme('default')}
-                                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 disabled:opacity-60 text-red-800 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg border border-red-300 bg-red-50 hover:bg-red-100 disabled:opacity-60 text-red-800 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                               >
                                 <X className="w-3.5 h-3.5" aria-hidden="true" />
                                 <span>إلغاء التفعيل</span>
@@ -1544,7 +1732,7 @@ export function AdminDashboard({
                                 disabled={savingSeasonalTheme || activeSaved}
                                 data-testid={`activate-seasonal-theme-${option.id}`}
                                 onClick={() => void handleSaveSeasonalTheme(option.id)}
-                                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                                className={`w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                                   activeSaved
                                     ? 'bg-[#EFE9DC] text-[#615B52] cursor-default'
                                     : 'bg-[#141311] hover:bg-[#8E6F2D] text-[#FAF8F4] cursor-pointer'
@@ -1566,6 +1754,104 @@ export function AdminDashboard({
                     })}
                   </div>
 
+                  {/* Customization Studio: Intensity & Granular Decorative Toggles */}
+                  <div
+                    data-testid="seasonal-customization-panel"
+                    className="rounded-xl border border-[#E2D9C5] bg-[#FAF8F4] p-4 sm:p-5 space-y-4"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#EAE2D3]">
+                      <div className="flex items-center gap-2.5">
+                        <Sliders className="w-4 h-4 text-[#8E6F2D]" aria-hidden="true" />
+                        <div>
+                          <h3 className="text-sm font-bold text-[#181715]">
+                            تخصيص شدة المؤثرات وعناصر الزينة
+                          </h3>
+                          <p className="text-[11px] text-[#615B52]">
+                            تحكم في كثافة الإضاءة، الجزيئات المتحركة، وتوزيع الزخارف في واجهة المتجر
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDraftSeasonalConfig({ ...DEFAULT_SEASONAL_CONFIG })}
+                        className="self-start sm:self-auto text-xs font-medium text-[#8E6F2D] hover:underline cursor-pointer"
+                      >
+                        استعادة الإعداد السينمائي الافتراضي
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      <div className="lg:col-span-5 space-y-2">
+                        <p className="text-xs font-semibold text-[#3B3731]">مستوى الفخامة وشدة المؤثرات</p>
+                        <div className="grid grid-cols-3 gap-2">
+                          {SEASONAL_INTENSITY_OPTIONS.map((lvl) => {
+                            const active = draftSeasonalConfig.intensity === lvl.id;
+                            return (
+                              <button
+                                key={lvl.id}
+                                type="button"
+                                data-testid={`seasonal-intensity-${lvl.id}`}
+                                onClick={() =>
+                                  setDraftSeasonalConfig((prev) => ({ ...prev, intensity: lvl.id }))
+                                }
+                                className={`p-2.5 rounded-lg border text-start transition-colors cursor-pointer ${
+                                  active
+                                    ? 'bg-[#141311] text-[#FAF8F4] border-[#141311]'
+                                    : 'bg-white text-[#181715] border-[#DDD3C0] hover:border-[#B59449]'
+                                }`}
+                              >
+                                <p className="text-xs font-bold">{lvl.labelAr}</p>
+                                <p
+                                  className={`mt-0.5 text-[10px] leading-snug ${
+                                    active ? 'text-[#DFD6C3]' : 'text-[#615B52]'
+                                  }`}
+                                >
+                                  {lvl.descAr}
+                                </p>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {(
+                          [
+                            { key: 'motionEnabled', label: 'تفعيل الحركة والانسيابية (Parallax & Motion)' },
+                            { key: 'showParticles', label: 'الجزيئات الضوئية والألعاب النارية / القصاصات' },
+                            { key: 'showSideOrnaments', label: 'الزخارف الجانبية والإطارات المعمارية' },
+                            { key: 'showSectionOrnaments', label: 'زخارف الأقسام وبطاقات المنتجات' },
+                            { key: 'showInteractiveEffects', label: 'التفاعل مع المؤشر والتمرير' },
+                          ] as const
+                        ).map((item) => {
+                          const checked = draftSeasonalConfig[item.key];
+                          return (
+                            <label
+                              key={item.key}
+                              className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border border-[#E2D9C5] bg-white cursor-pointer hover:border-[#B59449] transition-colors"
+                            >
+                              <span className="text-xs font-medium text-[#181715] leading-snug">
+                                {item.label}
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                data-testid={`seasonal-toggle-${item.key}`}
+                                onChange={(e) =>
+                                  setDraftSeasonalConfig((prev) => ({
+                                    ...prev,
+                                    [item.key]: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 accent-[#141311] shrink-0 cursor-pointer"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Live Miniature Storefront Preview + Global Activate/Save Action */}
                   <div className="pt-2 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1577,6 +1863,19 @@ export function AdminDashboard({
                       </p>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {onTrySeasonalTheme && selectedSeasonalTheme !== 'default' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onTrySeasonalTheme(selectedSeasonalTheme, draftSeasonalConfig)
+                            }
+                            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] bg-[#FAF6EC] border border-[#B59449] hover:bg-[#F3EBDA] text-[#141311] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Play className="w-4 h-4 text-[#8E6F2D]" aria-hidden="true" />
+                            <span>تجربة على المتجر</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => setPreviewModalTheme(selectedSeasonalTheme)}
@@ -1590,12 +1889,14 @@ export function AdminDashboard({
                           type="button"
                           disabled={savingSeasonalTheme}
                           data-testid="save-seasonal-theme-btn"
-                          onClick={() => void handleSaveSeasonalTheme(selectedSeasonalTheme)}
+                          onClick={() =>
+                            void handleSaveSeasonalTheme(selectedSeasonalTheme, draftSeasonalConfig)
+                          }
                           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] bg-[#141311] hover:bg-[#8E6F2D] disabled:opacity-60 text-[#FAF8F4] text-sm font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Check className="w-4 h-4 text-[#D4B774]" aria-hidden="true" />
                           <span>
-                            {savingSeasonalTheme ? 'جاري التفعيل...' : 'حفظ وتفعيل الزينة'}
+                            {savingSeasonalTheme ? 'جاري التفعيل...' : 'حفظ وتفعيل الزينة والتخصيص'}
                           </span>
                         </button>
                       </div>
@@ -1605,14 +1906,25 @@ export function AdminDashboard({
                       aria-label="معاينة مظهر الزينة المختارة"
                       className="rounded-xl overflow-hidden border border-[#2D2923] bg-[#141311] transition-all duration-300"
                     >
-                      <SeasonalGreetingBanner theme={selectedSeasonalTheme} />
-                      <div className="relative h-36 overflow-hidden flex items-center justify-center px-4 text-center">
-                        <SeasonalHeroDecorations theme={selectedSeasonalTheme} />
-                        <p className="relative z-10 text-xs sm:text-sm font-medium text-[#FAF0D7] drop-shadow-xs">
-                          {selectedSeasonalTheme === 'default'
-                            ? 'الواجهة الكلاسيكية الأساسية لدار LAZORD | لازورد'
-                            : getSeasonalThemeOption(selectedSeasonalTheme).bannerTextAr}
-                        </p>
+                      <SeasonalGreetingBanner
+                        theme={selectedSeasonalTheme}
+                        config={draftSeasonalConfig}
+                      />
+                      <div className="relative h-44 overflow-hidden flex items-center justify-center px-4 text-center">
+                        <SeasonalHeroDecorations
+                          theme={selectedSeasonalTheme}
+                          config={draftSeasonalConfig}
+                        />
+                        <div className="relative z-10 space-y-1">
+                          <p className="text-[11px] uppercase tracking-wider text-[#D4B774] font-semibold">
+                            {getSeasonalThemeOption(selectedSeasonalTheme).campaignTagAr}
+                          </p>
+                          <p className="text-xs sm:text-sm font-medium text-[#FAF0D7] drop-shadow-xs">
+                            {selectedSeasonalTheme === 'default'
+                              ? 'الواجهة الكلاسيكية الأساسية لدار LAZORD | لازورد'
+                              : getSeasonalThemeOption(selectedSeasonalTheme).bannerTextAr}
+                          </p>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1861,7 +2173,7 @@ export function AdminDashboard({
                 </div>
               </div>
             )}
-            <SeasonalSectionDivider theme={activeSeasonalTheme} className="pt-2" />
+            <SeasonalSectionDivider theme={activeSeasonalTheme} config={activeSeasonalConfig} className="pt-2" />
           </>
         )}
       </main>
@@ -1898,7 +2210,94 @@ export function AdminDashboard({
               />
               <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs text-[#615B52]">
                 <span>المبلغ المطلوب: {formatOmr(receiptOrder.finalTotal)}</span>
+                <span>
+                  {formatOrderDateTimeMuscat(resolveOrderTimestampSource(receiptOrder)).fullDateAr} ·{' '}
+                  {formatOrderDateTimeMuscat(resolveOrderTimestampSource(receiptOrder)).timeLabel}
+                </span>
                 <span className="font-mono">{receiptOrder.trackingNumber}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Order Delete Confirmation Modal */}
+      {pendingDeleteOrder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-order-modal-title"
+          data-testid="delete-order-confirm-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md bg-white border border-[#DFD6C3] rounded-2xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#141311] text-[#FAF8F4] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-red-600 text-white flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <h3 id="delete-order-modal-title" className="text-sm font-bold truncate">
+                  حذف الطلب {pendingDeleteOrder.orderNumber}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(deletingOrderId)}
+                onClick={() => setPendingDeleteOrder(null)}
+                aria-label="إغلاق نافذة تأكيد الحذف"
+                className="p-1.5 rounded-lg text-[#CFC7B8] hover:text-white disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="p-5 bg-[#FAF8F4] space-y-4">
+              <div className="space-y-1">
+                <p className="text-base font-bold text-[#181715] leading-relaxed">
+                  هل أنت متأكد من حذف هذا الطلب؟
+                </p>
+                <p className="text-xs text-[#615B52]">
+                  لا يمكن التراجع عن هذا الإجراء بعد تأكيد الحذف، وسيتم تحديث الإحصائيات مباشرة.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-white border border-[#E7E0D2] text-xs text-[#4F4A42] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span>العميل: {pendingDeleteOrder.customerName}</span>
+                  <span className="font-bold text-[#8E6F2D]">
+                    {formatOmr(pendingDeleteOrder.finalTotal)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[#615B52]">
+                  <span>الحالة: {pendingDeleteOrder.status}</span>
+                  <span>
+                    {formatOrderDateTimeMuscat(resolveOrderTimestampSource(pendingDeleteOrder)).fullDateAr}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={Boolean(deletingOrderId)}
+                  onClick={() => setPendingDeleteOrder(null)}
+                  data-testid="cancel-delete-order-btn"
+                  className="px-4 py-2.5 min-h-[42px] rounded-lg border border-[#D7CCB8] bg-white hover:bg-[#F2EDE3] disabled:opacity-50 text-xs sm:text-sm font-semibold text-[#181715] transition-colors cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingOrderId === pendingDeleteOrder.id}
+                  onClick={() => void handleConfirmDeleteOrder()}
+                  data-testid="confirm-delete-order-btn"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[42px] rounded-lg bg-red-700 hover:bg-red-800 disabled:opacity-60 text-xs sm:text-sm font-semibold text-white transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" aria-hidden="true" />
+                  <span>
+                    {deletingOrderId === pendingDeleteOrder.id ? 'جاري الحذف...' : 'تأكيد الحذف'}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -1907,6 +2306,7 @@ export function AdminDashboard({
       {/* Live Storefront Seasonal Preview Modal */}
       <SeasonalStorefrontPreviewModal
         theme={previewModalTheme}
+        config={draftSeasonalConfig}
         isActiveSaved={
           Boolean(previewModalTheme) &&
           Boolean(data) &&
@@ -1915,12 +2315,20 @@ export function AdminDashboard({
         saving={savingSeasonalTheme}
         previewViewport={previewModalViewport}
         onChangeViewport={setPreviewModalViewport}
+        onTryOnLiveStorefront={
+          onTrySeasonalTheme
+            ? (themeId) => {
+                setPreviewModalTheme(null);
+                onTrySeasonalTheme(themeId, draftSeasonalConfig);
+              }
+            : undefined
+        }
         onActivate={(themeId) => {
-          void handleSaveSeasonalTheme(themeId);
+          void handleSaveSeasonalTheme(themeId, draftSeasonalConfig);
           setPreviewModalTheme(null);
         }}
         onDeactivate={() => {
-          void handleSaveSeasonalTheme('default');
+          void handleSaveSeasonalTheme('default', draftSeasonalConfig);
           setPreviewModalTheme(null);
         }}
         onClose={() => setPreviewModalTheme(null)}

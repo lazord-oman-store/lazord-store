@@ -1,6 +1,10 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Eye, EyeOff } from 'lucide-react';
-import { normalizeSeasonalTheme, type SeasonalThemeId } from '../lib/seasonalTheme';
+import {
+  normalizeSeasonalTheme,
+  type SeasonalDecorationConfig,
+  type SeasonalThemeId,
+} from '../lib/seasonalTheme';
 import { ApiRequestError, storeRepository } from '../services/storeRepository';
 import { BrandLogo } from './BrandLogo';
 import {
@@ -12,6 +16,7 @@ import {
 interface OwnerLoginViewProps {
   initialNeedsSetup?: boolean;
   seasonalTheme?: SeasonalThemeId;
+  seasonalConfig?: SeasonalDecorationConfig;
   onLoginSuccess: () => void;
   onBackToStore: () => void;
 }
@@ -19,6 +24,7 @@ interface OwnerLoginViewProps {
 export function OwnerLoginView({
   initialNeedsSetup = false,
   seasonalTheme,
+  seasonalConfig,
   onLoginSuccess,
   onBackToStore,
 }: OwnerLoginViewProps) {
@@ -58,10 +64,10 @@ export function OwnerLoginView({
 
   return (
     <div className="min-h-screen bg-[#141311] text-[#FAF8F4] flex flex-col overflow-x-clip">
-      <SeasonalGreetingBanner theme={activeTheme} />
+      <SeasonalGreetingBanner theme={activeTheme} config={seasonalConfig} />
       <div className="relative flex-1 flex flex-col items-center justify-center p-3 sm:p-4 overflow-hidden">
-        <SeasonalHeroDecorations theme={activeTheme} />
-        <SeasonalPageCanvas theme={activeTheme} variant="admin" />
+        <SeasonalHeroDecorations theme={activeTheme} config={seasonalConfig} />
+        <SeasonalPageCanvas theme={activeTheme} config={seasonalConfig} variant="admin" />
         <div className="relative z-10 w-full max-w-md bg-[#1C1A17] border border-[#2F2A22] rounded-2xl p-5 sm:p-8 space-y-5 sm:space-y-6 shadow-2xl">
         <div className="space-y-2 text-center">
           <BrandLogo

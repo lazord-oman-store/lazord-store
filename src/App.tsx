@@ -13,7 +13,13 @@ import {
 } from './components/SeasonalDecorations';
 import { TrackOrderModal } from './components/TrackOrderModal';
 import { INITIAL_SEED_STATE } from './lib/seedData';
-import { normalizeSeasonalTheme } from './lib/seasonalTheme';
+import {
+  getSeasonalThemeOption,
+  normalizeSeasonalConfig,
+  normalizeSeasonalTheme,
+  type SeasonalDecorationConfig,
+  type SeasonalThemeId,
+} from './lib/seasonalTheme';
 import { isProductOutOfStock } from './lib/storeLogic';
 import { storeRepository } from './services/storeRepository';
 import type { CartItem, Product, StoreSettings } from './types/store';
@@ -45,6 +51,11 @@ export default function App() {
   const [trackModalOpen, setTrackModalOpen] = useState(false);
   const [trackInitialNumber, setTrackInitialNumber] = useState('');
   const [addedNotice, setAddedNotice] = useState<string | null>(null);
+  const [trialSeasonal, setTrialSeasonal] = useState<{
+    theme: SeasonalThemeId;
+    config: SeasonalDecorationConfig;
+  } | null>(null);
+  const [committingTrial, setCommittingTrial] = useState(false);
 
   const loadStorefront = useCallback(async () => {
     try {
@@ -175,6 +186,48 @@ export default function App() {
   };
 
   const activeSeasonalTheme = normalizeSeasonalTheme(settings.seasonalTheme);
+  const activeSeasonalConfig = normalizeSeasonalConfig(settings.seasonalConfig);
+
+  const effectiveStorefrontTheme = trialSeasonal
+    ? normalizeSeasonalTheme(trialSeasonal.theme)
+    : activeSeasonalTheme;
+  const effectiveStorefrontConfig = trialSeasonal
+    ? normalizeSeasonalConfig(trialSeasonal.config)
+    : activeSeasonalConfig;
+  const effectiveThemeOption = getSeasonalThemeOption(effectiveStorefrontTheme);
+
+  const handleTrySeasonalOnStorefront = (
+    themeId: SeasonalThemeId,
+    config: SeasonalDecorationConfig
+  ) => {
+    setTrialSeasonal({ theme: themeId, config });
+    handleExitAdminToStore();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleReturnFromTrialToAdmin = () => {
+    setTrialSeasonal(null);
+    handleSecretAdminTrigger();
+  };
+
+  const handleCommitTrialTheme = async () => {
+    if (!trialSeasonal) return;
+    setCommittingTrial(true);
+    try {
+      const updated = await storeRepository.updateSeasonalTheme(
+        trialSeasonal.theme,
+        trialSeasonal.config
+      );
+      setSettings(updated);
+      setTrialSeasonal(null);
+      setAddedNotice(`تم اعتماد وتفعيل «${getSeasonalThemeOption(updated.seasonalTheme).titleAr}» في المتجر بنجاح.`);
+      setTimeout(() => setAddedNotice(null), 3500);
+    } catch {
+      handleReturnFromTrialToAdmin();
+    } finally {
+      setCommittingTrial(false);
+    }
+  };
 
   // --- Strict Protected Owner Route ---
   if (adminMode) {
@@ -191,6 +244,7 @@ export default function App() {
         <OwnerLoginView
           initialNeedsSetup={needsOwnerSetup}
           seasonalTheme={activeSeasonalTheme}
+          seasonalConfig={activeSeasonalConfig}
           onLoginSuccess={() => {
             setNeedsOwnerSetup(false);
             setOwnerAuthenticated(true);
@@ -203,9 +257,11 @@ export default function App() {
     return (
       <AdminDashboard
         seasonalTheme={activeSeasonalTheme}
+        seasonalConfig={activeSeasonalConfig}
         onLogout={() => setOwnerAuthenticated(false)}
         onUnauthorized={() => setOwnerAuthenticated(false)}
         onExitToStore={handleExitAdminToStore}
+        onTrySeasonalTheme={handleTrySeasonalOnStorefront}
         onStorefrontUpdated={loadStorefront}
       />
     );
@@ -213,9 +269,16 @@ export default function App() {
 
   // --- Public Customer Storefront ---
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F4] text-[#181715] overflow-x-clip">
-      <SeasonalGreetingBanner theme={activeSeasonalTheme} />
-      <SeasonalPageCanvas theme={activeSeasonalTheme} variant="storefront" />
+    <div
+      data-seasonal-theme={effectiveStorefrontTheme}
+      className={`min-h-screen flex flex-col ${effectiveThemeOption.pageTintClass} text-[#181715] overflow-x-clip transition-colors duration-500`}
+    >
+      <SeasonalGreetingBanner theme={effectiveStorefrontTheme} config={effectiveStorefrontConfig} />
+      <SeasonalPageCanvas
+        theme={effectiveStorefrontTheme}
+        config={effectiveStorefrontConfig}
+        variant="storefront"
+      />
       <StoreHeader
         cartCount={totalCartCount}
         onOpenCart={() => {
@@ -232,13 +295,17 @@ export default function App() {
       <main className="flex-1">
         <StoreHero
           brandBio={settings.brandBio}
-          seasonalTheme={activeSeasonalTheme}
+          seasonalTheme={effectiveStorefrontTheme}
+          seasonalConfig={effectiveStorefrontConfig}
           onExploreCatalog={() => {
             document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' });
           }}
         />
 
-        <SeasonalSectionDivider theme={activeSeasonalTheme} />
+        <SeasonalSectionDivider
+          theme={effectiveStorefrontTheme}
+          config={effectiveStorefrontConfig}
+        />
 
         {loadingStore ? (
           <div className="max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-16 grid grid-cols-1 md:grid-cols-3 gap-8">
@@ -253,6 +320,8 @@ export default function App() {
           <ProductCatalog
             products={products}
             activeFilter={catalogFilter}
+            seasonalTheme={effectiveStorefrontTheme}
+            seasonalConfig={effectiveStorefrontConfig}
             onFilterChange={setCatalogFilter}
             onAddToCart={handleAddToCart}
           />
@@ -261,9 +330,44 @@ export default function App() {
 
       <StoreFooter
         settings={settings}
-        seasonalTheme={activeSeasonalTheme}
+        seasonalTheme={effectiveStorefrontTheme}
+        seasonalConfig={effectiveStorefrontConfig}
         onSecretAdminTrigger={handleSecretAdminTrigger}
       />
+
+      {/* Owner Live Storefront Trial Floating Control Bar */}
+      {trialSeasonal && (
+        <div
+          role="region"
+          aria-label="شريط تجربة الزينة المباشرة"
+          data-testid="live-trial-control-bar"
+          className="fixed bottom-4 inset-x-3 sm:inset-x-auto sm:end-5 z-50 px-4 py-3 rounded-xl bg-[#141311]/95 backdrop-blur-xs text-[#FAF8F4] border border-[#B59449] shadow-2xl flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="text-xs sm:text-sm">
+            <span className="text-[#D4B774] font-semibold">تجربة مباشرة على المتجر: </span>
+            <span className="font-bold">{effectiveThemeOption.titleAr}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={committingTrial}
+              onClick={() => void handleCommitTrialTheme()}
+              data-testid="commit-trial-theme-btn"
+              className="px-3.5 py-2 min-h-[38px] rounded-lg bg-[#B59449] hover:bg-[#C6A558] text-[#141311] text-xs font-bold whitespace-nowrap cursor-pointer"
+            >
+              {committingTrial ? 'جاري التفعيل...' : 'اعتماد وتفعيل الآن'}
+            </button>
+            <button
+              type="button"
+              onClick={handleReturnFromTrialToAdmin}
+              data-testid="return-from-trial-btn"
+              className="px-3.5 py-2 min-h-[38px] rounded-lg border border-[#3A342B] text-[#FAF8F4] hover:bg-white/10 text-xs font-medium whitespace-nowrap cursor-pointer"
+            >
+              العودة للوحة التحكم
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Quick Add-to-Cart Toast Feedback */}
       {addedNotice && (

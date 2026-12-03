@@ -11,10 +11,13 @@ import {
   computeStoreAnalytics,
   formatCustomerOrderWhatsAppMessage,
   formatOmr,
+  formatOrderDateTimeMuscat,
   generateNextOrderNumber,
   generateUniqueTrackingNumber,
   isProductOutOfStock,
+  resolveOrderTimestampSource,
   sanitizeWhatsAppDigits,
+  sortOrdersByCreatedAt,
   validateCheckoutInput,
 } from './storeLogic';
 import type { Product, PromoCode } from '../types/store';
@@ -103,7 +106,7 @@ test('calculateCartTotals handles percentage and fixed OMR promo codes accuratel
   assert.equal(inactiveResult.appliedCode, null);
 });
 
-test('computeStoreAnalytics starts at zero and counts only approved orders in revenue and order count', () => {
+test('computeStoreAnalytics starts at zero and counts all non-rejected orders in revenue and order count', () => {
   const zeroBaseline = computeStoreAnalytics([], 0);
   assert.deepEqual(zeroBaseline, {
     totalSalesRevenue: 0,
@@ -117,8 +120,8 @@ test('computeStoreAnalytics starts at zero and counts only approved orders in re
     5
   );
   assert.deepEqual(pendingOnly, {
-    totalSalesRevenue: 0,
-    totalOrders: 0,
+    totalSalesRevenue: 34.0,
+    totalOrders: 1,
     pendingOrders: 1,
     totalStoreVisits: 5,
   });
@@ -132,10 +135,72 @@ test('computeStoreAnalytics starts at zero and counts only approved orders in re
     ],
     14
   );
-  assert.equal(mixed.totalOrders, 2);
+  assert.equal(mixed.totalOrders, 3);
   assert.equal(mixed.pendingOrders, 1);
-  assert.equal(mixed.totalSalesRevenue, 63.5);
+  assert.equal(mixed.totalSalesRevenue, 85.5);
   assert.equal(mixed.totalStoreVisits, 14);
+});
+
+test('formatOrderDateTimeMuscat formats Oman Asia/Muscat (UTC+4) date, weekday, time, and morning/evening period cleanly', () => {
+  // 2026-12-03T03:45:00.000Z => 07:45 AM in Muscat (UTC+4) on Thursday 3 December 2026
+  const morning = formatOrderDateTimeMuscat('2026-12-03T03:45:00.000Z');
+  assert.equal(morning.isValid, true);
+  assert.equal(morning.dateLabel, '3 ديسمبر 2026');
+  assert.equal(morning.fullDateAr, 'الخميس، 3 ديسمبر 2026');
+  assert.equal(morning.timeLabel, '07:45 صباحًا');
+  assert.equal(morning.muscatDateKey, '2026-12-03');
+  assert.equal(morning.periodAr, 'صباحًا');
+
+  // 2026-12-03T17:15:00.000Z => 09:15 PM in Muscat (UTC+4) on Thursday 3 December 2026
+  const evening = formatOrderDateTimeMuscat('2026-12-03T17:15:00.000Z');
+  assert.equal(evening.isValid, true);
+  assert.equal(evening.fullDateAr, 'الخميس، 3 ديسمبر 2026');
+  assert.equal(evening.timeLabel, '09:15 مساءً');
+  assert.equal(evening.periodAr, 'مساءً');
+
+  // 2026-12-02T20:15:00.000Z => 00:15 AM next calendar day (3 December 2026) in Muscat (UTC+4)
+  const afterMidnightMuscat = formatOrderDateTimeMuscat('2026-12-02T20:15:00.000Z');
+  assert.equal(afterMidnightMuscat.dateLabel, '3 ديسمبر 2026');
+  assert.equal(afterMidnightMuscat.fullDateAr, 'الخميس، 3 ديسمبر 2026');
+  assert.equal(afterMidnightMuscat.timeLabel, '12:15 صباحًا');
+  assert.equal(afterMidnightMuscat.muscatDateKey, '2026-12-03');
+
+  // Legacy/missing timestamp handling
+  const missing = formatOrderDateTimeMuscat('');
+  assert.equal(missing.isValid, false);
+  assert.equal(missing.fullDateAr, 'تاريخ غير مسجل');
+  assert.equal(missing.timeLabel, 'وقت غير مسجل');
+
+  assert.equal(
+    resolveOrderTimestampSource({
+      createdAt: '2026-12-03T05:00:00.000Z',
+      updatedAt: '2026-12-04T09:00:00.000Z',
+    }),
+    '2026-12-03T05:00:00.000Z'
+  );
+  assert.equal(
+    resolveOrderTimestampSource({
+      createdAt: '',
+      updatedAt: '2026-12-01T09:00:00.000Z',
+    }),
+    '2026-12-01T09:00:00.000Z'
+  );
+});
+
+test('sortOrdersByCreatedAt orders from newest to oldest by default and supports oldest first', () => {
+  const unsorted = [
+    { id: 'old', createdAt: '2026-12-01T10:00:00.000Z' },
+    { id: 'newest', createdAt: '2026-12-03T15:00:00.000Z' },
+    { id: 'mid', createdAt: '2026-12-02T12:00:00.000Z' },
+  ];
+  assert.deepEqual(
+    sortOrdersByCreatedAt(unsorted).map((o) => o.id),
+    ['newest', 'mid', 'old']
+  );
+  assert.deepEqual(
+    sortOrdersByCreatedAt(unsorted, 'oldest').map((o) => o.id),
+    ['old', 'mid', 'newest']
+  );
 });
 
 test('formatOmr formats 3 decimal places with ر.ع', () => {
