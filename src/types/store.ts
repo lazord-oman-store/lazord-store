@@ -73,6 +73,7 @@ export interface Order {
   finalTotal: number;
   receiptImageUrl: string;
   status: OrderStatus;
+  confirmationLinkOpenedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

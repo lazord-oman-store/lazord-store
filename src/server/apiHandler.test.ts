@@ -1260,3 +1260,134 @@ test('Protected DELETE /api/admin/orders/:id recalculates analytics cleanly, blo
   }
 });
 
+test('Protected POST /api/admin/orders/:id/confirmation-opened enforces auth, payment confirmation, persists timestamp, and keeps public tracking private', async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevUser = process.env.LAZORD_ADMIN_USERNAME;
+  const prevPass = process.env.LAZORD_ADMIN_PASSWORD;
+
+  try {
+    process.env.VERCEL = '1';
+    process.env.LAZORD_ADMIN_USERNAME = 'owner@lazord.om';
+    process.env.LAZORD_ADMIN_PASSWORD = 'ConfirmMsgPass!2026';
+    resetTestVercelTmpData();
+
+    const ordRes = await invokeVercelApi({
+      method: 'POST',
+      url: '/api/index?__apiPath=orders',
+      body: {
+        customerName: 'فاطمة المعمرية',
+        customerPhone: '91112233',
+        city: 'محافظة مسقط',
+        address: 'بوشر',
+        items: [{ productId: 'prod-oud-sultani', quantity: 1 }],
+        receiptImageUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      },
+      preParsedBody: true,
+    });
+    assert.equal(ordRes.statusCode, 201);
+    const createdOrder = ordRes.json<{
+      order: { id: string; orderNumber: string; trackingNumber: string; createdAt: string };
+    }>().order;
+
+    // 1. Rejects unauthenticated requests
+    const unauthRes = await invokeVercelApi({
+      method: 'POST',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/confirmation-opened`,
+      body: {},
+      preParsedBody: true,
+    });
+    assert.equal(unauthRes.statusCode, 401);
+
+    // Log in as owner
+    const loginRes = await invokeVercelApi({
+      method: 'POST',
+      url: '/api/index?__apiPath=auth/login',
+      body: { username: 'owner@lazord.om', password: 'ConfirmMsgPass!2026' },
+      preParsedBody: true,
+    });
+    assert.equal(loginRes.statusCode, 200);
+    const token = loginRes.json<{ token: string }>().token;
+
+    // 2. Rejects pending order before payment confirmation
+    const pendingRes = await invokeVercelApi({
+      method: 'POST',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/confirmation-opened`,
+      headers: { authorization: `Bearer ${token}` },
+      body: {},
+      preParsedBody: true,
+    });
+    assert.equal(pendingRes.statusCode, 400);
+
+    // 3. Rejects rejected order
+    await invokeVercelApi({
+      method: 'PATCH',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/status`,
+      headers: { authorization: `Bearer ${token}` },
+      body: { status: 'مرفوض' },
+      preParsedBody: true,
+    });
+    const rejectedRes = await invokeVercelApi({
+      method: 'POST',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/confirmation-opened`,
+      headers: { authorization: `Bearer ${token}` },
+      body: {},
+      preParsedBody: true,
+    });
+    assert.equal(rejectedRes.statusCode, 400);
+
+    // 4. Confirm payment -> marking confirmation link opened succeeds and persists
+    const confirmRes = await invokeVercelApi({
+      method: 'PATCH',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/status`,
+      headers: { authorization: `Bearer ${token}` },
+      body: { status: 'تم تأكيد الدفع' },
+      preParsedBody: true,
+    });
+    assert.equal(confirmRes.statusCode, 200);
+
+    const openedRes = await invokeVercelApi({
+      method: 'POST',
+      url: `/api/index?__apiPath=admin/orders/${createdOrder.id}/confirmation-opened`,
+      headers: { authorization: `Bearer ${token}` },
+      body: {},
+      preParsedBody: true,
+    });
+    assert.equal(openedRes.statusCode, 200);
+    const updatedOrder = openedRes.json<{
+      order: { confirmationLinkOpenedAt?: string; createdAt: string };
+    }>().order;
+    assert.ok(typeof updatedOrder.confirmationLinkOpenedAt === 'string');
+    assert.ok(!Number.isNaN(Date.parse(updatedOrder.confirmationLinkOpenedAt)));
+    assert.equal(updatedOrder.createdAt, createdOrder.createdAt);
+
+    // 5. Persists in admin dashboard fetch
+    const dashRes = await invokeVercelApi({
+      method: 'GET',
+      url: '/api/index?__apiPath=admin/dashboard',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    assert.equal(dashRes.statusCode, 200);
+    const dashOrder = dashRes.json<{
+      orders: { id: string; confirmationLinkOpenedAt?: string }[];
+    }>().orders[0];
+    assert.equal(dashOrder?.confirmationLinkOpenedAt, updatedOrder.confirmationLinkOpenedAt);
+
+    // 6. Public tracking endpoint does NOT leak customerPhone or confirmationLinkOpenedAt
+    const trackRes = await invokeVercelApi({
+      method: 'GET',
+      url: `/api/index?__apiPath=orders/track/${encodeURIComponent(createdOrder.trackingNumber)}`,
+    });
+    assert.equal(trackRes.statusCode, 200);
+    const publicOrder = trackRes.json<{ order: Record<string, unknown> }>().order;
+    assert.equal('customerPhone' in publicOrder, false);
+    assert.equal('confirmationLinkOpenedAt' in publicOrder, false);
+  } finally {
+    resetTestVercelTmpData();
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevUser === undefined) delete process.env.LAZORD_ADMIN_USERNAME;
+    else process.env.LAZORD_ADMIN_USERNAME = prevUser;
+    if (prevPass === undefined) delete process.env.LAZORD_ADMIN_PASSWORD;
+    else process.env.LAZORD_ADMIN_PASSWORD = prevPass;
+  }
+});

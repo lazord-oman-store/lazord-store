@@ -54,6 +54,7 @@ interface Order {
   finalTotal: number;
   receiptImageUrl: string;
   status: OrderStatus;
+  confirmationLinkOpenedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -426,8 +427,14 @@ function normalizeStoreState(raw: unknown): PersistedStoreState {
             typeof item.updatedAt === 'string' && item.updatedAt.trim()
               ? item.updatedAt.trim()
               : existingCreatedAt;
+          const confirmationLinkOpenedAt =
+            typeof item.confirmationLinkOpenedAt === 'string' &&
+            item.confirmationLinkOpenedAt.trim()
+              ? item.confirmationLinkOpenedAt.trim()
+              : null;
           return {
             ...item,
+            ...(confirmationLinkOpenedAt ? { confirmationLinkOpenedAt } : {}),
             createdAt: existingCreatedAt,
             updatedAt: existingUpdatedAt,
           };
@@ -898,6 +905,15 @@ function sortOrdersNewestFirst(orders: Order[]): Order[] {
   });
 }
 
+const GCC_TRUNK_ZERO_RULES: ReadonlyArray<{ code: string; subscriberLength: number }> = [
+  { code: '968', subscriberLength: 8 },
+  { code: '971', subscriberLength: 9 },
+  { code: '966', subscriberLength: 9 },
+  { code: '974', subscriberLength: 8 },
+  { code: '965', subscriberLength: 8 },
+  { code: '973', subscriberLength: 8 },
+];
+
 function sanitizeWhatsAppDigits(phone: string): string {
   const ascii = String(phone || '')
     .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
@@ -905,15 +921,30 @@ function sanitizeWhatsAppDigits(phone: string): string {
   const digits = ascii.replace(/[^\d]/g, '').replace(/^0+/, '');
   if (!digits) return '';
   if (digits.startsWith('968')) {
-    const subscriber = digits.slice(3).replace(/^0+/, '');
-    if (subscriber.length === 8) {
-      return `968${subscriber}`;
+    const afterFirst = digits.slice(3).replace(/^0+/, '');
+    if (afterFirst.startsWith('968')) {
+      const innerSubscriber = afterFirst.slice(3).replace(/^0+/, '');
+      if (innerSubscriber.length === 8) {
+        return `968${innerSubscriber}`;
+      }
+    }
+  }
+  for (const rule of GCC_TRUNK_ZERO_RULES) {
+    if (digits.startsWith(rule.code)) {
+      const subscriber = digits.slice(rule.code.length).replace(/^0+/, '');
+      if (subscriber.length === rule.subscriberLength) {
+        return `${rule.code}${subscriber}`;
+      }
     }
   }
   if (digits.length === 8) {
     return `968${digits}`;
   }
   return digits;
+}
+
+function isValidWhatsAppDigits(digits: string): boolean {
+  return /^[1-9]\d{7,14}$/.test(digits);
 }
 
 function validateCheckoutInput(input: {
@@ -1652,6 +1683,62 @@ export default async function handler(
         }
 
         sendJson(res, 200, result);
+        return;
+      }
+
+      const orderConfirmOpenedMatch =
+        /^\/api\/admin\/orders\/([^/]+)\/confirmation-opened$/.exec(pathname);
+      if (method === 'POST' && orderConfirmOpenedMatch) {
+        const id = decodeURIComponent(orderConfirmOpenedMatch[1]).trim();
+        if (!id || id.length > 128) {
+          sendJson(res, 400, { error: 'معرّف الطلب غير صالح.' });
+          return;
+        }
+
+        const confirmedStatuses: readonly OrderStatus[] = [
+          'تم تأكيد الدفع',
+          'جاري التجهيز',
+          'تم الشحن',
+          'تم التوصيل',
+        ];
+
+        const outcome = await withStoreMutationLock(async () => {
+          const latestState = await readStoreState();
+          const order = latestState.orders.find((o) => o.id === id);
+          if (!order) {
+            return { status: 404 as const, payload: { error: 'الطلب غير موجود.' } };
+          }
+          if (!confirmedStatuses.includes(order.status)) {
+            return {
+              status: 400 as const,
+              payload: { error: 'لا يمكن إرسال رسالة التأكيد قبل قبول الطلب وتأكيد الدفع.' },
+            };
+          }
+          const cleanOrderNumber = String(order.orderNumber || '').trim();
+          const cleanTrackingNumber = String(order.trackingNumber || '').trim();
+          if (
+            !cleanOrderNumber ||
+            !cleanTrackingNumber ||
+            cleanTrackingNumber.toUpperCase() === cleanOrderNumber.toUpperCase()
+          ) {
+            return {
+              status: 400 as const,
+              payload: { error: 'لا يوجد رقم تتبع مستقل صالح مرتبط بهذا الطلب.' },
+            };
+          }
+          if (!isValidWhatsAppDigits(sanitizeWhatsAppDigits(order.customerPhone || ''))) {
+            return {
+              status: 400 as const,
+              payload: { error: 'رقم هاتف العميل المسجل غير صالح لواتساب.' },
+            };
+          }
+
+          order.confirmationLinkOpenedAt = new Date().toISOString();
+          await writeStoreState(latestState);
+          return { status: 200 as const, payload: { order } };
+        });
+
+        sendJson(res, outcome.status, outcome.payload);
         return;
       }
 

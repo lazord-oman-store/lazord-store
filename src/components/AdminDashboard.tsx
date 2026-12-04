@@ -45,13 +45,16 @@ import {
   formatOrderDateTimeMuscat,
   getCategoryLabelAr,
   getMuscatTodayDateKey,
+  isOrderPaymentConfirmed,
   resolveOrderTimestampSource,
   sortOrdersByCreatedAt,
 } from '../lib/storeLogic';
 import { storeRepository, UnauthorizedError } from '../services/storeRepository';
 import { BrandLogo } from './BrandLogo';
 import { OmrPrice } from './OmrPrice';
+import { OrderConfirmationMessageModal } from './OrderConfirmationMessageModal';
 import { SafeStoreImage } from './SafeStoreImage';
+import { WhatsAppIcon } from './WhatsAppIcon';
 import {
   SeasonalGreetingBanner,
   SeasonalHeroDecorations,
@@ -118,8 +121,12 @@ export function AdminDashboard({
   const soundMutedRef = useRef(soundMuted);
   soundMutedRef.current = soundMuted;
 
-  // Receipt & delete confirmation modals
+  // Receipt, order confirmation message & delete confirmation modals
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+  const [confirmationOrderId, setConfirmationOrderId] = useState<string | null>(null);
+  const [recordingConfirmationOrderId, setRecordingConfirmationOrderId] = useState<string | null>(
+    null
+  );
   const [pendingDeleteOrder, setPendingDeleteOrder] = useState<Order | null>(null);
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
 
@@ -311,9 +318,35 @@ export function AdminDashboard({
             }
           : prev
       );
+      if (confirmationOrderId === orderId && !isOrderPaymentConfirmed(status)) {
+        setConfirmationOrderId(null);
+      }
       showToast(`تم تحديث حالة الطلب ${res.order.orderNumber} إلى "${status}"`);
     } catch (err) {
       handleAdminError(err, 'تعذر تحديث حالة الطلب.');
+    }
+  };
+
+  const handleMarkConfirmationLinkOpened = async (order: Order) => {
+    mutationEpochRef.current += 1;
+    setRecordingConfirmationOrderId(order.id);
+    try {
+      const res = await storeRepository.markOrderConfirmationLinkOpened(order.id);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              orders: prev.orders.map((o) => (o.id === order.id ? res.order : o)),
+            }
+          : prev
+      );
+      showToast(
+        `تم فتح رابط واتساب للطلب ${order.orderNumber}. يرجى الضغط على «إرسال» داخل واتساب لإتمام الإرسال.`
+      );
+    } catch (err) {
+      handleAdminError(err, 'تعذر حفظ حالة فتح رابط واتساب.');
+    } finally {
+      setRecordingConfirmationOrderId((prev) => (prev === order.id ? null : prev));
     }
   };
 
@@ -337,6 +370,9 @@ export function AdminDashboard({
       });
       if (receiptOrder?.id === targetOrder.id) {
         setReceiptOrder(null);
+      }
+      if (confirmationOrderId === targetOrder.id) {
+        setConfirmationOrderId(null);
       }
       setPendingDeleteOrder(null);
       showToast(`تم حذف الطلب ${targetOrder.orderNumber} وتحديث الإحصائيات بنجاح.`);
@@ -1025,6 +1061,10 @@ export function AdminDashboard({
                         resolveOrderTimestampSource(order)
                       );
                       const isPendingOrder = order.status === 'قيد المراجعة';
+                      const isPaymentConfirmed = isOrderPaymentConfirmed(order.status);
+                      const confirmationOpenedMuscat = order.confirmationLinkOpenedAt
+                        ? formatOrderDateTimeMuscat(order.confirmationLinkOpenedAt)
+                        : null;
                       const statusBadgeClass = isPendingOrder
                         ? 'px-2.5 py-1 rounded-md bg-amber-100 border border-amber-300 text-amber-900'
                         : order.status === 'مرفوض'
@@ -1071,6 +1111,16 @@ export function AdminDashboard({
                                   {isPendingOrder ? 'طلب جديد · قيد المراجعة' : order.status}
                                 </span>
                               </span>
+                              {isPaymentConfirmed && confirmationOpenedMuscat?.isValid && (
+                                <span
+                                  data-testid={`order-confirmation-opened-badge-${order.orderNumber}`}
+                                  title={`تم فتح رابط واتساب في ${confirmationOpenedMuscat.fullDateAr} · ${confirmationOpenedMuscat.timeLabel}`}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#FAF6EC] border border-[#D4B774] text-[#6E541E] text-[11px] font-semibold"
+                                >
+                                  <WhatsAppIcon className="w-3 h-3 shrink-0" />
+                                  <span>تم فتح رابط التأكيد</span>
+                                </span>
+                              )}
                             </div>
 
                             <p className="text-sm text-[#4F4A42]">
@@ -1155,6 +1205,18 @@ export function AdminDashboard({
                               <Check className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>تأكيد الطلب</span>
                             </button>
+
+                            {isPaymentConfirmed && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmationOrderId(order.id)}
+                                data-testid={`open-confirmation-msg-btn-${order.orderNumber}`}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-[#141311] hover:bg-[#8E6F2D] text-[#E5C983] hover:text-[#FAF8F4] border border-[#B59449]/65 rounded-lg shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <WhatsAppIcon className="w-3.5 h-3.5 shrink-0" />
+                                <span>إرسال تأكيد الطلب للعميل</span>
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -2303,6 +2365,21 @@ export function AdminDashboard({
           </div>
         </div>
       )}
+
+      {/* Official Order Confirmation WhatsApp Message Modal */}
+      <OrderConfirmationMessageModal
+        order={
+          confirmationOrderId && data
+            ? data.orders.find((o) => o.id === confirmationOrderId) ?? null
+            : null
+        }
+        recordingOpened={
+          Boolean(confirmationOrderId) && recordingConfirmationOrderId === confirmationOrderId
+        }
+        onMarkLinkOpened={(ord) => void handleMarkConfirmationLinkOpened(ord)}
+        onClose={() => setConfirmationOrderId(null)}
+      />
+
       {/* Live Storefront Seasonal Preview Modal */}
       <SeasonalStorefrontPreviewModal
         theme={previewModalTheme}

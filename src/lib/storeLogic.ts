@@ -345,16 +345,43 @@ function normalizeAsciiDigits(raw: string): string {
     .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
 }
 
+const GCC_TRUNK_ZERO_RULES: ReadonlyArray<{ code: string; subscriberLength: number }> = [
+  { code: '968', subscriberLength: 8 }, // Oman
+  { code: '971', subscriberLength: 9 }, // UAE
+  { code: '966', subscriberLength: 9 }, // Saudi Arabia
+  { code: '974', subscriberLength: 8 }, // Qatar
+  { code: '965', subscriberLength: 8 }, // Kuwait
+  { code: '973', subscriberLength: 8 }, // Bahrain
+];
+
+/**
+ * Normalizes a phone number into digits-only international format (no +, spaces, symbols, or leading zeros).
+ * Defaults 8-digit local Omani numbers to country code 968, collapses duplicated 968 prefixes,
+ * and removes accidental trunk zeros after GCC country codes.
+ */
 export function sanitizeWhatsAppDigits(phone: string): string {
   const ascii = normalizeAsciiDigits(String(phone || ''));
   const digits = ascii.replace(/[^\d]/g, '').replace(/^0+/, '');
   if (!digits) return '';
 
-  // Remove accidental trunk zero(s) after Oman country code (e.g., 968091234567 -> 96891234567)
+  // Collapse accidental duplicated Oman country code (e.g., 96896891234567 or 9680096891234567 -> 96891234567)
   if (digits.startsWith('968')) {
-    const subscriber = digits.slice(3).replace(/^0+/, '');
-    if (subscriber.length === 8) {
-      return `968${subscriber}`;
+    const afterFirst = digits.slice(3).replace(/^0+/, '');
+    if (afterFirst.startsWith('968')) {
+      const innerSubscriber = afterFirst.slice(3).replace(/^0+/, '');
+      if (innerSubscriber.length === 8) {
+        return `968${innerSubscriber}`;
+      }
+    }
+  }
+
+  // Remove accidental trunk zero(s) after Oman / GCC country codes (e.g., 968091234567 -> 96891234567)
+  for (const rule of GCC_TRUNK_ZERO_RULES) {
+    if (digits.startsWith(rule.code)) {
+      const subscriber = digits.slice(rule.code.length).replace(/^0+/, '');
+      if (subscriber.length === rule.subscriberLength) {
+        return `${rule.code}${subscriber}`;
+      }
     }
   }
 
@@ -365,25 +392,100 @@ export function sanitizeWhatsAppDigits(phone: string): string {
   return digits;
 }
 
-function safeEncodeWhatsAppText(text: string): string {
-  const clean = text.replace(
-    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-    ''
-  );
+/**
+ * Validates ITU-T E.164 international phone digit length (8 to 15 ASCII digits, no + or leading zero).
+ */
+export function isValidWhatsAppDigits(digits: string): boolean {
+  return /^[1-9]\d{7,14}$/.test(digits);
+}
+
+/**
+ * Strips unpaired UTF-16 surrogates without regex lookbehind (safe on older iOS Safari/WebViews),
+ * normalizes CRLF line endings to LF, and encodes cleanly with encodeURIComponent.
+ */
+export function encodeWhatsAppMessage(text: string): string {
+  const normalized = String(text || '').replace(/\r\n?/g, '\n');
+  let clean = '';
+  for (let i = 0; i < normalized.length; i++) {
+    const code = normalized.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < normalized.length ? normalized.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        clean += normalized[i] + normalized[i + 1];
+        i += 1;
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      continue;
+    }
+    clean += normalized[i];
+  }
   return encodeURIComponent(clean);
+}
+
+export interface WhatsAppLinkSet {
+  phoneDigits: string;
+  encodedMessage: string;
+  /** Standard short link: https://wa.me/968XXXXXXXX?text=ENCODED */
+  waMeUrl: string;
+  /** Direct official endpoint (avoids wa.me redirect resets on some ISPs): https://api.whatsapp.com/send?phone=...&text=... */
+  apiUrl: string;
+  /** Desktop browser WhatsApp Web link: https://web.whatsapp.com/send?phone=...&text=... */
+  webUrl: string;
+  /** Native WhatsApp mobile/desktop app deep link: whatsapp://send?phone=...&text=... */
+  appUrl: string;
+}
+
+/**
+ * Builds the complete set of validated official WhatsApp links for a recipient phone and message.
+ * Returns null if the normalized phone is not a valid 8-15 digit international number.
+ */
+export function buildWhatsAppLinkSet(phone: string, message: string): WhatsAppLinkSet | null {
+  const phoneDigits = sanitizeWhatsAppDigits(phone);
+  if (!isValidWhatsAppDigits(phoneDigits)) {
+    return null;
+  }
+  const encodedMessage = encodeWhatsAppMessage(message);
+  return {
+    phoneDigits,
+    encodedMessage,
+    waMeUrl: `https://wa.me/${phoneDigits}?text=${encodedMessage}`,
+    apiUrl: `https://api.whatsapp.com/send?phone=${phoneDigits}&text=${encodedMessage}`,
+    webUrl: `https://web.whatsapp.com/send?phone=${phoneDigits}&text=${encodedMessage}`,
+    appUrl: `whatsapp://send?phone=${phoneDigits}&text=${encodedMessage}`,
+  };
 }
 
 /**
  * Unified direct WhatsApp URL builder using official https://wa.me/<digits>?text=<encoded> format.
  * Automatically strips symbols/spaces/+/00/leading-0 and prepends Oman code (968) for 8-digit local numbers.
- * Returns empty string if the cleaned phone number has fewer than 8 digits.
+ * Returns empty string if the cleaned phone number is invalid (fewer than 8 or more than 15 digits).
  */
 export function buildWhatsAppUrl(phone: string, message: string): string {
-  const cleanedPhone = sanitizeWhatsAppDigits(phone);
-  if (cleanedPhone.length < 8) {
-    return '';
-  }
-  return `https://wa.me/${cleanedPhone}?text=${safeEncodeWhatsAppText(message)}`;
+  return buildWhatsAppLinkSet(phone, message)?.waMeUrl ?? '';
+}
+
+export function buildWhatsAppApiUrl(phone: string, message: string): string {
+  return buildWhatsAppLinkSet(phone, message)?.apiUrl ?? '';
+}
+
+export function buildWhatsAppWebUrl(phone: string, message: string): string {
+  return buildWhatsAppLinkSet(phone, message)?.webUrl ?? '';
+}
+
+export function buildWhatsAppAppUrl(phone: string, message: string): string {
+  return buildWhatsAppLinkSet(phone, message)?.appUrl ?? '';
+}
+
+export function isLikelyMobileDevice(userAgent?: string): boolean {
+  const ua =
+    userAgent !== undefined
+      ? userAgent
+      : typeof navigator !== 'undefined'
+        ? navigator.userAgent || ''
+        : '';
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
 }
 
 export const LAZORD_WHATSAPP_GREETING =
@@ -394,7 +496,7 @@ export function buildBrandDirectWhatsAppUrl(
   greeting: string = LAZORD_WHATSAPP_GREETING
 ): string {
   const cleaned = sanitizeWhatsAppDigits(brandWhatsapp || '');
-  const target = cleaned.length >= 8 ? cleaned : LAZORD_WHATSAPP_NUMBER;
+  const target = isValidWhatsAppDigits(cleaned) ? cleaned : LAZORD_WHATSAPP_NUMBER;
   return buildWhatsAppUrl(target, greeting);
 }
 
@@ -415,7 +517,7 @@ export function buildCustomerOrderWhatsAppUrl(
   >
 ): string {
   const cleanedBrand = sanitizeWhatsAppDigits(brandWhatsapp);
-  const target = cleanedBrand.length >= 8 ? cleanedBrand : LAZORD_WHATSAPP_NUMBER;
+  const target = isValidWhatsAppDigits(cleanedBrand) ? cleanedBrand : LAZORD_WHATSAPP_NUMBER;
   const itemLines = order.items.map(
     (item) => `- ${item.nameAr} × ${item.quantity} (${formatOmr(item.lineTotalOmr)})`
   );
@@ -466,6 +568,147 @@ export function buildOwnerStatusWhatsAppUrl(
   return buildWhatsAppUrl(customerPhone, message);
 }
 
+export const PAYMENT_CONFIRMED_ORDER_STATUSES: readonly OrderStatus[] = [
+  'تم تأكيد الدفع',
+  'جاري التجهيز',
+  'تم الشحن',
+  'تم التوصيل',
+] as const;
+
+export function isOrderPaymentConfirmed(status: OrderStatus): boolean {
+  return (PAYMENT_CONFIRMED_ORDER_STATUSES as readonly string[]).includes(status);
+}
+
+export interface OrderConfirmationEligibilityResult {
+  eligible: boolean;
+  reason?: string;
+  normalizedPhone: string;
+  trackingNumber: string;
+  orderNumber: string;
+}
+
+/**
+ * Validates that an order is strictly eligible for sending the official payment confirmation message:
+ * - Payment must be confirmed (not pending or rejected).
+ * - Order must have a real order number and a real, distinct tracking number.
+ * - Customer phone must contain at least 8 digits after normalization.
+ */
+export function validateOrderConfirmationEligibility(
+  order: Pick<Order, 'status' | 'orderNumber' | 'trackingNumber' | 'customerPhone'>
+): OrderConfirmationEligibilityResult {
+  const orderNumber = String(order.orderNumber || '').trim();
+  const trackingNumber = String(order.trackingNumber || '').trim();
+  const normalizedPhone = sanitizeWhatsAppDigits(order.customerPhone || '');
+
+  if (!isOrderPaymentConfirmed(order.status)) {
+    return {
+      eligible: false,
+      reason: 'لا يمكن إرسال رسالة التأكيد قبل قبول الطلب وتأكيد الدفع.',
+      normalizedPhone,
+      trackingNumber,
+      orderNumber,
+    };
+  }
+
+  if (!orderNumber) {
+    return {
+      eligible: false,
+      reason: 'رقم الطلب غير متوفر لهذا الطلب.',
+      normalizedPhone,
+      trackingNumber,
+      orderNumber,
+    };
+  }
+
+  if (!trackingNumber) {
+    return {
+      eligible: false,
+      reason: 'لا يمكن إرسال رسالة التأكيد لعدم وجود رقم تتبع مرتبط بهذا الطلب.',
+      normalizedPhone,
+      trackingNumber,
+      orderNumber,
+    };
+  }
+
+  if (trackingNumber.toUpperCase() === orderNumber.toUpperCase()) {
+    return {
+      eligible: false,
+      reason: 'رقم التتبع مطابق لرقم الطلب؛ يرجى التأكد من وجود رقم تتبع مستقل قبل الإرسال.',
+      normalizedPhone,
+      trackingNumber,
+      orderNumber,
+    };
+  }
+
+  if (!isValidWhatsAppDigits(normalizedPhone)) {
+    return {
+      eligible: false,
+      reason: 'رقم هاتف العميل المسجل غير صالح لفتح محادثة واتساب (يجب أن يتكون من 8 إلى 15 رقمًا دوليًا).',
+      normalizedPhone,
+      trackingNumber,
+      orderNumber,
+    };
+  }
+
+  return {
+    eligible: true,
+    normalizedPhone,
+    trackingNumber,
+    orderNumber,
+  };
+}
+
+/**
+ * Builds the official LAZORD order confirmation message using the exact fixed Arabic template.
+ * Always inserts the order's actual trackingNumber and orderNumber without substituting or inventing values.
+ */
+export function formatOrderConfirmationMessage(
+  order: Pick<Order, 'orderNumber' | 'trackingNumber'>
+): string {
+  const trackingNumber = String(order.trackingNumber || '').trim();
+  const orderNumber = String(order.orderNumber || '').trim();
+
+  return [
+    'تم قبول طلبك بنجاح، إليك بيانات طلبك. قم بنسخ رقم التتبع لتتمكن من متابعة طلبك لحظة بلحظة.',
+    '',
+    `1. رقم التتبع: ${trackingNumber}`,
+    `2. رقم الطلب: ${orderNumber}`,
+    '',
+    'شاكرين لكم دعمكم وثقتكم بنا،',
+    '',
+    'لازورد للعطور LAZORD',
+  ].join('\n');
+}
+
+/**
+ * Returns the complete validated set of official WhatsApp links (wa.me, api.whatsapp.com,
+ * web.whatsapp.com, and whatsapp://) pre-filled with the official confirmation message,
+ * or null if the order fails eligibility checks.
+ */
+export function buildOrderConfirmationWhatsAppLinks(
+  order: Pick<Order, 'status' | 'orderNumber' | 'trackingNumber' | 'customerPhone'>
+): WhatsAppLinkSet | null {
+  const check = validateOrderConfirmationEligibility(order);
+  if (!check.eligible) {
+    return null;
+  }
+  const message = formatOrderConfirmationMessage({
+    orderNumber: check.orderNumber,
+    trackingNumber: check.trackingNumber,
+  });
+  return buildWhatsAppLinkSet(check.normalizedPhone, message);
+}
+
+/**
+ * Returns the official wa.me click-to-chat URL pre-filled with the official confirmation message
+ * (https://wa.me/968XXXXXXXX?text=ENCODED_MESSAGE), or an empty string if ineligible.
+ */
+export function buildOrderConfirmationWhatsAppUrl(
+  order: Pick<Order, 'status' | 'orderNumber' | 'trackingNumber' | 'customerPhone'>
+): string {
+  return buildOrderConfirmationWhatsAppLinks(order)?.waMeUrl ?? '';
+}
+
 export interface CheckoutValidationInput {
   customerName: string;
   customerPhone: string;
@@ -483,7 +726,7 @@ export function validateCheckoutInput(input: CheckoutValidationInput): string | 
     return 'يرجى إدخال الاسم الكامل بشكل صحيح.';
   }
   const phoneDigits = sanitizeWhatsAppDigits(input.customerPhone);
-  if (phoneDigits.length < 8) {
+  if (!isValidWhatsAppDigits(phoneDigits)) {
     return 'يرجى إدخال رقم هاتف صحيح للتواصل.';
   }
   if (!OMAN_GOVERNORATES.includes(input.city.trim() as (typeof OMAN_GOVERNORATES)[number])) {

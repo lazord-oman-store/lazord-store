@@ -45,6 +45,7 @@ export interface LazordStoreRepository {
     orderId: string,
     status: OrderStatus
   ): Promise<{ order: Order; analytics: StoreAnalytics }>;
+  markOrderConfirmationLinkOpened(orderId: string): Promise<{ order: Order }>;
   deleteOrder(orderId: string): Promise<{ deletedOrderId: string; analytics: StoreAnalytics }>;
   createProduct(product: Omit<Product, 'id' | 'createdAt'>): Promise<Product>;
   updateProduct(id: string, patch: Partial<Product>): Promise<Product>;
@@ -287,6 +288,17 @@ class ApiStoreRepository implements LazordStoreRepository {
       {
         method: 'PATCH',
         body: JSON.stringify({ status }),
+      },
+      { attachAuth: true }
+    );
+  }
+
+  markOrderConfirmationLinkOpened(orderId: string): Promise<{ order: Order }> {
+    return requestJson<{ order: Order }>(
+      `/api/admin/orders/${encodeURIComponent(orderId)}/confirmation-opened`,
+      {
+        method: 'POST',
+        body: '{}',
       },
       { attachAuth: true }
     );

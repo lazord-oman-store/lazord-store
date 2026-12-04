@@ -5,20 +5,32 @@ import {
   LAZORD_WHATSAPP_MESSAGE_LINK,
   buildBrandDirectWhatsAppUrl,
   buildCustomerOrderWhatsAppUrl,
+  buildOrderConfirmationWhatsAppLinks,
+  buildOrderConfirmationWhatsAppUrl,
   buildOwnerStatusWhatsAppUrl,
+  buildWhatsAppApiUrl,
+  buildWhatsAppAppUrl,
+  buildWhatsAppLinkSet,
   buildWhatsAppUrl,
+  buildWhatsAppWebUrl,
   calculateCartTotals,
   computeStoreAnalytics,
+  encodeWhatsAppMessage,
   formatCustomerOrderWhatsAppMessage,
   formatOmr,
+  formatOrderConfirmationMessage,
   formatOrderDateTimeMuscat,
   generateNextOrderNumber,
   generateUniqueTrackingNumber,
+  isLikelyMobileDevice,
+  isOrderPaymentConfirmed,
   isProductOutOfStock,
+  isValidWhatsAppDigits,
   resolveOrderTimestampSource,
   sanitizeWhatsAppDigits,
   sortOrdersByCreatedAt,
   validateCheckoutInput,
+  validateOrderConfirmationEligibility,
 } from './storeLogic';
 import type { Product, PromoCode } from '../types/store';
 
@@ -393,3 +405,205 @@ test('isProductOutOfStock handles missing, false, and true states safely', () =>
   assert.equal(isProductOutOfStock({ outOfStock: true }), true);
 });
 
+test('formatOrderConfirmationMessage produces exact official LAZORD Arabic template with tracking and order numbers', () => {
+  const text = formatOrderConfirmationMessage({
+    trackingNumber: 'TRK-LZD-48291',
+    orderNumber: 'LZD-1042',
+  });
+
+  assert.equal(
+    text,
+    [
+      'تم قبول طلبك بنجاح، إليك بيانات طلبك. قم بنسخ رقم التتبع لتتمكن من متابعة طلبك لحظة بلحظة.',
+      '',
+      '1. رقم التتبع: TRK-LZD-48291',
+      '2. رقم الطلب: LZD-1042',
+      '',
+      'شاكرين لكم دعمكم وثقتكم بنا،',
+      '',
+      'لازورد للعطور LAZORD',
+    ].join('\n')
+  );
+});
+
+test('order confirmation eligibility blocks unconfirmed, rejected, missing/duplicate tracking, and invalid phone orders', () => {
+  assert.equal(isOrderPaymentConfirmed('قيد المراجعة'), false);
+  assert.equal(isOrderPaymentConfirmed('مرفوض'), false);
+  assert.equal(isOrderPaymentConfirmed('تم تأكيد الدفع'), true);
+  assert.equal(isOrderPaymentConfirmed('جاري التجهيز'), true);
+  assert.equal(isOrderPaymentConfirmed('تم الشحن'), true);
+  assert.equal(isOrderPaymentConfirmed('تم التوصيل'), true);
+
+  const pendingCheck = validateOrderConfirmationEligibility({
+    status: 'قيد المراجعة',
+    orderNumber: 'LZD-1001',
+    trackingNumber: 'TRK-LZD-12345',
+    customerPhone: '91234567',
+  });
+  assert.equal(pendingCheck.eligible, false);
+  assert.equal(
+    buildOrderConfirmationWhatsAppUrl({
+      status: 'قيد المراجعة',
+      orderNumber: 'LZD-1001',
+      trackingNumber: 'TRK-LZD-12345',
+      customerPhone: '91234567',
+    }),
+    ''
+  );
+
+  const rejectedCheck = validateOrderConfirmationEligibility({
+    status: 'مرفوض',
+    orderNumber: 'LZD-1001',
+    trackingNumber: 'TRK-LZD-12345',
+    customerPhone: '91234567',
+  });
+  assert.equal(rejectedCheck.eligible, false);
+
+  const missingTracking = validateOrderConfirmationEligibility({
+    status: 'تم تأكيد الدفع',
+    orderNumber: 'LZD-1001',
+    trackingNumber: '   ',
+    customerPhone: '91234567',
+  });
+  assert.equal(missingTracking.eligible, false);
+
+  const duplicateTracking = validateOrderConfirmationEligibility({
+    status: 'تم تأكيد الدفع',
+    orderNumber: 'LZD-1001',
+    trackingNumber: 'lzd-1001',
+    customerPhone: '91234567',
+  });
+  assert.equal(duplicateTracking.eligible, false);
+
+  const invalidPhone = validateOrderConfirmationEligibility({
+    status: 'تم تأكيد الدفع',
+    orderNumber: 'LZD-1001',
+    trackingNumber: 'TRK-LZD-12345',
+    customerPhone: '1234',
+  });
+  assert.equal(invalidPhone.eligible, false);
+
+  const validUrl = buildOrderConfirmationWhatsAppUrl({
+    status: 'تم تأكيد الدفع',
+    orderNumber: 'LZD-1001',
+    trackingNumber: 'TRK-LZD-12345',
+    customerPhone: '091234567',
+  });
+  assert.ok(validUrl.startsWith('https://wa.me/96891234567?text='));
+  const decoded = decodeURIComponent(validUrl.split('?text=')[1] || '');
+  assert.equal(
+    decoded,
+    formatOrderConfirmationMessage({
+      orderNumber: 'LZD-1001',
+      trackingNumber: 'TRK-LZD-12345',
+    })
+  );
+});
+
+test('WhatsApp phone sanitizer, E.164 validator, encoder, and multi-channel link builders handle all formats cleanly', () => {
+  // Duplicated Oman country code, bidi marks, NBSP, Arabic digits, and GCC trunk zeros
+  assert.equal(sanitizeWhatsAppDigits('96896891234567'), '96891234567');
+  assert.equal(sanitizeWhatsAppDigits('+968 00968 9123-4567'), '96891234567');
+  assert.equal(sanitizeWhatsAppDigits('\u200E+968\u00A09123\u200F4567'), '96891234567');
+  assert.equal(sanitizeWhatsAppDigits('٠٠٩٦٨ ٠٩١٢٣٤٥٦٧'), '96891234567');
+  assert.equal(sanitizeWhatsAppDigits('+971 050 123 4567'), '971501234567');
+  assert.equal(sanitizeWhatsAppDigits('+966 055 123 4567'), '966551234567');
+  assert.equal(sanitizeWhatsAppDigits('+974 033123456'), '97433123456');
+
+  // Strict E.164 8-15 digit validation (no +, spaces, or leading zero)
+  assert.equal(isValidWhatsAppDigits('96891234567'), true);
+  assert.equal(isValidWhatsAppDigits('+96891234567'), false);
+  assert.equal(isValidWhatsAppDigits('096891234567'), false);
+  assert.equal(isValidWhatsAppDigits('1234567'), false);
+  assert.equal(isValidWhatsAppDigits('968123456789012345'), false);
+
+  // Overlong phone rejected cleanly across link builders & eligibility
+  assert.equal(buildWhatsAppLinkSet('968123456789012345', 'مرحباً'), null);
+  assert.equal(
+    validateOrderConfirmationEligibility({
+      status: 'تم تأكيد الدفع',
+      orderNumber: 'LZD-1001',
+      trackingNumber: 'TRK-LZD-12345',
+      customerPhone: '968123456789012345',
+    }).eligible,
+    false
+  );
+
+  // Safe CRLF normalization + lone surrogate removal while keeping valid UTF-16 pairs
+  const loneHigh = String.fromCharCode(0xd83d);
+  const loneLow = String.fromCharCode(0xdca9);
+  const validPair = String.fromCharCode(0xd83c, 0xdf1f); // 🌟
+  const encodedClean = encodeWhatsAppMessage(
+    `سطر 1\r\nسطر 2 ${loneHigh} ${validPair} نهاية ${loneLow}`
+  );
+  assert.equal(decodeURIComponent(encodedClean), `سطر 1\nسطر 2  ${validPair} نهاية `);
+
+  // Complete link set for confirmed Omani order with +, spaces, dash, and accidental trunk 0
+  const omaniLinks = buildOrderConfirmationWhatsAppLinks({
+    status: 'تم تأكيد الدفع',
+    orderNumber: 'LZD-1099',
+    trackingNumber: 'TRK-LZD-77654',
+    customerPhone: '+968 09876-5432',
+  });
+  assert.ok(omaniLinks);
+  const expectedMsg = formatOrderConfirmationMessage({
+    orderNumber: 'LZD-1099',
+    trackingNumber: 'TRK-LZD-77654',
+  });
+  const expectedEncoded = encodeURIComponent(expectedMsg);
+
+  assert.equal(omaniLinks.phoneDigits, '96898765432');
+  assert.equal(omaniLinks.waMeUrl, `https://wa.me/96898765432?text=${expectedEncoded}`);
+  assert.equal(
+    omaniLinks.apiUrl,
+    `https://api.whatsapp.com/send?phone=96898765432&text=${expectedEncoded}`
+  );
+  assert.equal(
+    omaniLinks.webUrl,
+    `https://web.whatsapp.com/send?phone=96898765432&text=${expectedEncoded}`
+  );
+  assert.equal(
+    omaniLinks.appUrl,
+    `whatsapp://send?phone=96898765432&text=${expectedEncoded}`
+  );
+  assert.equal(buildWhatsAppApiUrl('98765432', expectedMsg), omaniLinks.apiUrl);
+  assert.equal(buildWhatsAppWebUrl('98765432', expectedMsg), omaniLinks.webUrl);
+  assert.equal(buildWhatsAppAppUrl('98765432', expectedMsg), omaniLinks.appUrl);
+
+  // Confirm no +, spaces, or extra leading zeros appear in phone path/param
+  assert.match(omaniLinks.waMeUrl, /^https:\/\/wa\.me\/968\d{8}\?text=/);
+  assert.match(omaniLinks.apiUrl, /^https:\/\/api\.whatsapp\.com\/send\?phone=968\d{8}&text=/);
+  assert.match(omaniLinks.webUrl, /^https:\/\/web\.whatsapp\.com\/send\?phone=968\d{8}&text=/);
+  assert.match(omaniLinks.appUrl, /^whatsapp:\/\/send\?phone=968\d{8}&text=/);
+
+  // Ineligible order returns null link set
+  assert.equal(
+    buildOrderConfirmationWhatsAppLinks({
+      status: 'قيد المراجعة',
+      orderNumber: 'LZD-1099',
+      trackingNumber: 'TRK-LZD-77654',
+      customerPhone: '98765432',
+    }),
+    null
+  );
+
+  // Device detection helper
+  assert.equal(
+    isLikelyMobileDevice(
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15'
+    ),
+    true
+  );
+  assert.equal(
+    isLikelyMobileDevice(
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36'
+    ),
+    true
+  );
+  assert.equal(
+    isLikelyMobileDevice(
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36'
+    ),
+    false
+  );
+});
